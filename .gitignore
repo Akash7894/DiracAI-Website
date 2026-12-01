@@ -1,0 +1,44 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies/build output
+frontend/node_modules/
+frontend/.next/
+frontend/.next-dev/
+frontend/out/
+
+# Backend Python environment/cache
+backend/venv/
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/*.pyc
+
+# Local databases and backups
+*.sqlite3
+*.db
+*.sql
+
+# Uploaded/runtime media
+backend/media/
+backend/media_cdn/
+
+# Logs and temporary files
+*.log
+tmp/
+temp/
+
+# IDE/local configuration
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Private credentials and tokens
+backend/usefulMaterials/edrSpaceKey.txt
+backend/usefulMaterials/edrSpaceToken.txt
