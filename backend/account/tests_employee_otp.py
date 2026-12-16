@@ -216,8 +216,8 @@ class EmployeeOTPTests(TestCase):
         with self.assertLogs('account.otp.lifecycle', level='WARNING') as logs:
             response = send(self.client)
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data['code'], 'sms_unavailable')
-        self.assertNotIn('credentials', str(response.data))
+        self.assertEqual(response.data['code'], 'sms_credentials_invalid')
+        self.assertNotIn('Invalid authkey', str(response.data))
         self.assertIn('failed (credentials)', logs.output[0])
         self.assertIsNone(DiracPulseOTPChallenge.objects.get().sent_at)
 
@@ -377,7 +377,7 @@ class MSG91ServiceTests(SimpleTestCase):
     def test_send_requests_provider_generated_four_digit_sms(self):
         self.provider_response(200, type='success', request_id='ref')
         self.assertEqual(msg91_service.send_otp(PHONE), 'ref')
-        self.connect.assert_called_once_with('control.msg91.com', timeout=4)
+        self.connect.assert_called_once_with('control.msg91.com', timeout=8)
         (method, url), kwargs = self.http.request.call_args
         params = parse_qs(urlsplit(url).query)
         self.assertEqual(method, 'POST')
@@ -397,6 +397,8 @@ class MSG91ServiceTests(SimpleTestCase):
         for status, message, code in [
             (200, 'OTP not match', 'invalid'), (200, 'OTP expired', 'expired'),
             (401, 'Invalid authkey', 'credentials'), (503, 'unavailable', 'unavailable'),
+            (504, 'Gateway Timeout', 'timeout'), (402, 'Payment Required', 'credits'),
+            (403, 'IP not whitelisted', 'access_denied'), (400, 'Failed to send SMS', 'delivery'),
         ]:
             self.provider_response(status, type='error', message=message)
             with self.assertRaisesRegex(msg91_service.MSG91Error, '^' + code + '$'):

@@ -1,7 +1,9 @@
+from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.core.paginator import Paginator
 
+from .employee_models import OfficeLocation
 from .models import (
     Product,
     ProductGallery,
@@ -166,3 +168,26 @@ admin.site.register(EduDegree)
 admin.site.register(Achievements)
 admin.site.register(Address)
 admin.site.register(ITSolution)
+
+
+class OfficeLocationForm(forms.ModelForm):
+    address = forms.CharField(required=False, widget=forms.Textarea)
+    latitude = forms.DecimalField(min_value=-90, max_value=90, max_digits=10, decimal_places=7)
+    longitude = forms.DecimalField(min_value=-180, max_value=180, max_digits=10, decimal_places=7)
+    radius_meters = forms.IntegerField(min_value=1, max_value=32767, label='Radius (metres)')
+
+    class Meta:
+        model = OfficeLocation
+        fields = ('name', 'address', 'latitude', 'longitude', 'radius_meters')
+
+
+@admin.register(OfficeLocation)
+class OfficeLocationAdmin(admin.ModelAdmin):
+    form = OfficeLocationForm
+    list_display = ('name', 'latitude', 'longitude', 'radius_meters', 'updated_at')
+    ordering = ('-updated_at', '-pk')
+    readonly_fields = ('updated_at',)
+    fieldsets = ((None, {
+        'description': 'The most recently saved office applies to all on-site attendance.',
+        'fields': ('name', 'address', 'latitude', 'longitude', 'radius_meters', 'updated_at'),
+    }),)

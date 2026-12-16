@@ -143,9 +143,17 @@ def _provider_error(operation, error):
     if error.code == 'resends_exhausted':
         return OTPError('otp_resends_exhausted', 'The resend limit has been reached.', 429)
     logger.warning('MSG91 %s failed (%s)', operation, error.code)
-    status = 504 if error.code == 'timeout' else 503
-    detail = 'The SMS provider timed out.' if status == 504 else 'SMS verification is temporarily unavailable.'
-    return OTPError('sms_unavailable', detail, status)
+    if error.code == 'timeout':
+        return OTPError('sms_unavailable', 'The SMS provider timed out.', 504)
+    if error.code == 'delivery':
+        return OTPError('sms_delivery_failed', 'The SMS provider could not send the message.', 503)
+    if error.code == 'credentials':
+        return OTPError('sms_credentials_invalid', 'SMS provider authentication failed. Contact support.', 503)
+    if error.code == 'credits':
+        return OTPError('sms_credits_insufficient', 'The SMS service has insufficient credits. Contact support.', 503)
+    if error.code == 'template':
+        return OTPError('sms_template_invalid', 'The SMS template is unavailable. Contact support.', 503)
+    return OTPError('sms_unavailable', 'SMS verification is temporarily unavailable.', 503)
 
 
 def challenge_payload(challenge):

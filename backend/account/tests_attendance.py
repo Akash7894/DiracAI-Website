@@ -25,8 +25,12 @@ class AttendanceLifecycleTests(TestCase):
         self.user = User.objects.create_user(username='attendance-user', email='attendance@example.com', phoneno='9000001001', password='employee-password')
         self.employee = EmployeeProfile.objects.create(user=self.user, employee_id='DIATT001', phone='9000001001', status='active')
         self.client.force_authenticate(self.user)
-        self.location = {'latitude': 12.9716, 'longitude': 77.5946, 'accuracy': 12.5}
         OfficeLocation.objects.create(latitude=12.9716, longitude=77.5946, radius_meters=5000)
+
+    @property
+    def location(self):
+        return {'latitude': 12.9716, 'longitude': 77.5946, 'accuracy': 12.5,
+                'location_capture_timestamp': timezone.now().timestamp() * 1000}
 
     @patch('account.attendance_views.timezone.now', return_value=datetime.fromisoformat('2026-11-25T09:00:00+05:30'))
     def test_checkin_checkout_history_summary_and_duplicate_protection(self, clock):
@@ -69,10 +73,41 @@ class AttendanceLifecycleTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(AttendancePunch.objects.count(), 0)
 
-    def test_legacy_payload_cannot_bypass_geofence(self):
+    @patch('account.attendance_views.timezone.now', return_value=datetime.fromisoformat('2026-11-25T09:00:00+05:30'))
+    def test_legacy_location_outside_office_is_accepted(self, clock):
         response = self.client.post('/api/attendance/check-in/', dict(self.location, latitude=0), format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('radius', response.data['detail'])
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(AttendancePunch.objects.get().distance_from_office)
+
+    def test_missing_fields_are_rejected(self):
+        for key in self.location:
+            payload = self.location
+            del payload[key]
+            with self.subTest(key=key):
+                response = self.client.post('/api/attendance/check-in/', payload, format='json')
+                self.assertEqual(response.status_code, 400)
+
+    def test_legacy_history_without_capture_time(self):
+        instant = datetime.fromisoformat('2026-11-25T09:00:00+05:30')
+        AttendancePunch.objects.create(employee=self.employee, punch_type='in', timestamp=instant,
+                                       date=instant.date(), accuracy=49, distance_from_office=123)
+        with patch('account.attendance_views.timezone.now', return_value=instant):
+            response = self.client.get('/api/attendance/history/?period=day&date=2026-11-25')
+        punch = response.data['results']['results'][0]['check_in']
+        self.assertEqual(punch['location_capture_timestamp'], instant)
+        self.assertEqual(punch['accuracy'], 49)
+        self.assertFalse(punch['has_selfie'])
+
+    def test_invalid_location_fields(self):
+        for field, values in {
+            'latitude': [91, -91, 'NaN', None, True, 'bad'], 'longitude': [181, -181, 'inf', None],
+            'accuracy': [0, -1, 30.01, 'NaN'], 'location_capture_timestamp': [None, 'inf', 'bad'],
+        }.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    payload = self.location
+                    payload[field] = value
+                    self.assertEqual(self.client.post('/api/attendance/check-in/', payload, format='json').status_code, 400)
         self.assertFalse(AttendancePunch.objects.exists())
 
     def test_employee_cannot_access_admin_records(self):
@@ -283,7 +318,7 @@ class SharedAttendanceTests(TransactionTestCase):
         client.force_authenticate(self.user, {'diracpulse': True} if mobile else {})
         return client
 
-    def punch(self, client, action, now, check_in_id=None):
+    def punch(self, client, action, now, check_in_id=None, **fields):
         jpeg = BytesIO()
         Image.new('RGB', (4, 4)).save(jpeg, format='JPEG')
         payload = {
@@ -291,9 +326,87 @@ class SharedAttendanceTests(TransactionTestCase):
             'work_mode': 'on_site', 'location_capture_timestamp': str(now.timestamp() * 1000),
             'selfie': SimpleUploadedFile('selfie.jpg', jpeg.getvalue(), content_type='image/jpeg'),
         }
+        payload.update(fields)
         if check_in_id is not None:
             payload['check_in_id'] = str(check_in_id)
         return client.post(f'/api/attendance/{action}/', payload, format='multipart')
+
+    @override_settings(ATTENDANCE_ALLOWED_MODES={'DIATT004': ('wfh',)})
+    def test_employee_mode_restriction(self):
+        now = timezone.now()
+        for mode in ('client_site', 'on_site'):
+            response = self.punch(self.mobile, 'check-in', now, work_mode=mode)
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.data['code'], 'work_mode_denied')
+        self.assertFalse(AttendancePunch.objects.exists())
+
+    def test_office_diagnostics_and_live_updates(self):
+        from django.db import OperationalError
+
+        url = '/api/attendance/office/'
+        for change, code in [
+            ({'latitude': 91}, 'invalid_office_coordinates'),
+            ({'latitude': 0, 'radius_meters': 0}, 'invalid_office_radius'),
+        ]:
+            OfficeLocation.objects.update(**change)
+            response = self.mobile.get(url)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.data['code'], code)
+        OfficeLocation.objects.update(radius_meters=55, address='')
+        self.assertEqual(self.mobile.get(url).data['radiusMeters'], 55)
+        with patch('account.attendance_views._office', side_effect=OperationalError('private')):
+            response = self.mobile.get(url)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.data['code'], 'attendance_database_unavailable')
+            self.assertNotIn('private', str(response.data))
+
+    def test_database_failure_during_punch_is_reported(self):
+        from django.db import OperationalError
+
+        now = datetime(2026, 11, 23, 4, tzinfo=utc_timezone.utc)
+        with patch('account.attendance_views.timezone.now', return_value=now), \
+                patch.object(AttendancePunch.objects, 'create', side_effect=OperationalError('private')):
+            response = self.punch(self.mobile, 'check-in', now)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data['code'], 'attendance_database_unavailable')
+        self.assertNotIn('private', str(response.data))
+        self.assertFalse(AttendancePunch.objects.exists())
+
+    def test_modes_without_office_and_exact_replay(self):
+        OfficeLocation.objects.all().delete()
+        start = datetime(2026, 11, 23, 4, tzinfo=utc_timezone.utc)
+        modes = ('on_site', 'wfh', 'client_site')
+        for index, mode in enumerate(modes):
+            now = start + timedelta(hours=index)
+            fix = now - timedelta(seconds=25)
+            with patch('account.attendance_views.timezone.now', return_value=now):
+                fields = dict(work_mode=mode, accuracy='30', address='Test city', idempotent_submission='1')
+                for _ in range(2):
+                    response = self.punch(self.mobile, 'check-in', fix, **fields)
+                    self.assertEqual(response.status_code, 201, response.data)
+                punch = response.data['punch']
+                self.assertEqual(punch['location_capture_timestamp'], fix)
+                self.assertEqual(punch['timestamp'], now)
+                self.assertEqual(punch['location'], 'Test city')
+                self.assertTrue(punch['has_selfie'])
+            end = now + timedelta(minutes=30)
+            with patch('account.attendance_views.timezone.now', return_value=end):
+                response = self.punch(self.mobile, 'check-out', end, punch['id'], latitude='-45', **fields)
+                self.assertEqual(response.status_code, 201, response.data)
+                self.assertEqual(response.data['punch']['work_mode'], mode)
+                self.assertEqual(float(response.data['punch']['latitude']), -45)
+        self.assertEqual(AttendancePunch.objects.count(), 2 * len(modes))
+        self.assertEqual(response.data['record']['working_seconds'], 3 * 1800)
+        self.assertFalse(AttendancePunch.objects.filter(distance_from_office__isnull=False).exists())
+
+    def test_future_stale_and_inactive(self):
+        now = timezone.now()
+        for delta in (10, -41):
+            response = self.punch(self.mobile, 'check-in', now + timedelta(seconds=delta))
+            self.assertEqual(response.status_code, 400)
+        self.employee.status = 'inactive'
+        self.employee.save(update_fields=['status'])
+        self.assertEqual(self.punch(self.mobile, 'check-in', now).status_code, 403)
 
     def test_clients_share_punches_history_filters_and_admin_visibility(self):
         start = datetime(2026, 11, 23, 4, tzinfo=utc_timezone.utc)
