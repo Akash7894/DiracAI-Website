@@ -43,9 +43,7 @@ def _call(operation, method, path, **params):
         params['authkey'] = auth_key
         headers.pop('authkey')
 
-    connection = http.client.HTTPSConnection(
-    'control.msg91.com', timeout=4
-)
+    connection = http.client.HTTPSConnection('control.msg91.com', timeout=8)
     try:
         logger.info('MSG91 request started operation=%s', operation)
         connection.request(method, path + '?' + urlencode(params), body=body, headers=headers)
@@ -53,37 +51,46 @@ def _call(operation, method, path, **params):
         logger.info('MSG91 response operation=%s http_status=%s', operation, response.status)
         if response.status == 401:
             raise MSG91Error('credentials')
-        if response.status == 403:
-            raise MSG91Error('access_denied')
+        if response.status == 402:
+            raise MSG91Error('credits')
+        if response.status in (408, 504):
+            raise MSG91Error('timeout')
         if response.status >= 500 or response.status == 429:
             raise MSG91Error('unavailable')
-        payload = json.loads(response.read(16_384))
+        try:
+            payload = json.loads(response.read(16_384))
+        except ValueError:
+            payload = None
     except TimeoutError:
         raise MSG91Error('timeout') from None
-    except (OSError, ValueError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException):
         # Exceptions and provider bodies can include the request URL or secrets.
         raise MSG91Error('unavailable') from None
     finally:
         connection.close()
 
     if not isinstance(payload, dict):
-        raise MSG91Error('unavailable')
+        raise MSG91Error('access_denied' if response.status == 403 else 'unavailable')
     message = str(payload.get('message', '')).strip().lower()
     if 200 <= response.status < 300 and payload.get('type') == 'success':
         if operation == 'verify' and message not in ('otp verified success', 'otp verified successfully'):
             raise MSG91Error('unavailable')
         return payload
 
-    if 'authkey' in message or 'auth key' in message:
-        raise MSG91Error('credentials')
     if 'whitelist' in message or 'permission' in message or 'access denied' in message:
         raise MSG91Error('access_denied')
+    if 'authkey' in message or 'auth key' in message:
+        raise MSG91Error('credentials')
     if 'dlt' in message or 'sender id' in message:
         raise MSG91Error('dlt_or_sender')
     if 'template' in message:
         raise MSG91Error('template')
-    if 'credit' in message or 'balance' in message or response.status == 402:
+    if 'credit' in message or 'balance' in message:
         raise MSG91Error('credits')
+    if response.status == 403:
+        raise MSG91Error('access_denied')
+    if 'delivery failed' in message or 'failed to send' in message or 'undelivered' in message:
+        raise MSG91Error('delivery')
     if 'expired' in message:
         raise MSG91Error('expired')
     if operation == 'verify' and ('not match' in message or 'invalid otp' in message):

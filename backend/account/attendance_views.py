@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import math
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta, timezone as datetime_timezone
@@ -10,7 +11,7 @@ from zoneinfo import ZoneInfo
 from PIL import Image, UnidentifiedImageError
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
@@ -26,6 +27,7 @@ from account.employee_models import AttendanceCheckoutCorrection, AttendancePunc
 from account.pagination import DefaultPageNumberPagination
 
 
+logger = logging.getLogger(__name__)
 IST = ZoneInfo('Asia/Kolkata')
 REPORTING_TIME_IST = time(9, 40)
 PUNCHES = AttendancePunch.objects.defer('selfie').select_related('checkout_correction')
@@ -52,18 +54,21 @@ def _punch_deadline(punch):
 
 def _office():
     office = OfficeLocation.objects.order_by('-updated_at', '-pk').first()
-    if (office and -90 <= office.latitude <= 90 and -180 <= office.longitude <= 180
-            and office.radius_meters > 0):
-        return office
-    return None
+    return office
 
 
-def _office_distance(coords, office):
-    lat, lng, _ = coords
-    lat1, lat2 = map(math.radians, (lat, office.latitude))
-    delta_lng = math.radians(lng - office.longitude)
-    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(delta_lng / 2) ** 2
-    return 6_371_000 * 2 * math.asin(math.sqrt(min(1, a)))
+def _office_error(office):
+    if office is None:
+        code, detail = 'office_not_configured', 'An office geofence has not been configured.'
+    elif not (math.isfinite(office.latitude) and math.isfinite(office.longitude)
+              and -90 <= office.latitude <= 90 and -180 <= office.longitude <= 180):
+        code, detail = 'invalid_office_coordinates', 'Office coordinates are outside valid ranges.'
+    elif not 1 <= office.radius_meters <= 32767:
+        code, detail = 'invalid_office_radius', 'Office radius must be positive.'
+    else:
+        return None
+    logger.warning('attendance office unavailable code=%s', code)
+    return Response({'code': code, 'detail': detail}, status=503)
 
 
 def _selfie_bytes(upload):
@@ -133,19 +138,31 @@ def _employee(user):
         return None
 
 
+def _capture_error(now, captured_at):
+    # Client-reported metadata only. Allow 10s fix age, 3s lookup, 25s upload and 2s overhead.
+    age = (now - captured_at).total_seconds()
+    if age < -5:
+        return Response({'detail': 'Location timestamp is in the future. Check device time and retry.'}, status=400)
+    if age > 40:
+        return Response({'detail': 'Location must be captured immediately before the attendance action.'}, status=400)
+    return None
+
+
 def _valid_location(data):
+    if any(isinstance(data.get(key), bool) for key in ('latitude', 'longitude', 'lat', 'lng', 'accuracy')):
+        return None, 'Location values must be numbers.'
     try:
         lat = float(data.get('latitude', data.get('lat')))
         lng = float(data.get('longitude', data.get('lng')))
         accuracy = float(data['accuracy'])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None, 'Latitude, longitude, and accuracy are required.'
     if not all(math.isfinite(x) for x in (lat, lng, accuracy)):
         return None, 'Location values must be finite numbers.'
     if not -90 <= lat <= 90 or not -180 <= lng <= 180:
         return None, 'Coordinates are outside valid ranges.'
-    if accuracy <= 0 or accuracy > 50:
-        return None, 'GPS accuracy must be 50 meters or better.'
+    if accuracy <= 0 or accuracy > 30:
+        return None, 'GPS accuracy must be greater than zero and at most 30 meters.'
     return (Decimal(str(lat)), Decimal(str(lng)), accuracy), None
 
 
@@ -289,8 +306,19 @@ class EmployeeAttendanceAPI(APIView):
     resource = None
     action = None
 
+    def handle_exception(self, exc):
+        if isinstance(exc, DatabaseError):
+            logger.error('attendance database failure type=%s', type(exc).__name__)
+            return Response({'code': 'attendance_database_unavailable',
+                             'detail': 'Attendance database unavailable.'}, status=503)
+        return super().handle_exception(exc)
+
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
+        logger.info('attendance endpoint=%s status=%s authenticated=%s mode=%s',
+                    kwargs.get('action') or kwargs.get('resource'), response.status_code,
+                    bool(getattr(request, '_user', None) and request._user.is_authenticated),
+                    getattr(self, 'attendance_mode', None))
         response['Cache-Control'] = 'private, no-store'
         return response
 
@@ -303,8 +331,9 @@ class EmployeeAttendanceAPI(APIView):
             return Response({'detail': 'Active employee account required.'}, status=status.HTTP_403_FORBIDDEN)
         if resource == 'office':
             office = _office()
-            if office is None:
-                return Response({'detail': 'An office geofence has not been configured.'}, status=503)
+            error = _office_error(office)
+            if error is not None:
+                return error
             return Response({
                 'latitude': float(office.latitude), 'longitude': float(office.longitude),
                 'radiusMeters': office.radius_meters,
@@ -368,14 +397,9 @@ class EmployeeAttendanceAPI(APIView):
         kind = 'in' if action == 'check-in' else 'out'
         selfie = None
         address = f"{coords[0]},{coords[1]}"
+        self.attendance_mode = work_mode if work_mode in WORK_MODES else None
         if mobile and work_mode not in WORK_MODES:
             return Response({'detail': 'A valid work mode is required.'}, status=400)
-        office = _office()
-        if office is None:
-            return Response({'detail': 'An office geofence has not been configured.'}, status=503)
-        distance = _office_distance(coords, office)
-        if distance > office.radius_meters:
-            return Response({'detail': 'You are outside the office attendance radius.'}, status=400)
         if mobile:
             raw_address = data.get('address', '')
             if not isinstance(raw_address, str) or len(raw_address) > 500 or '\x00' in raw_address:
@@ -385,18 +409,15 @@ class EmployeeAttendanceAPI(APIView):
                 selfie = _selfie_bytes(request.FILES.get('selfie'))
             except ValueError as exc:
                 return Response({'detail': str(exc)}, status=400)
-        now = timezone.now()
-        captured_at = now
-        raw_capture_timestamp = data.get('location_capture_timestamp')
-        if mobile and raw_capture_timestamp is None:
-            return Response({'detail': 'A fresh location capture timestamp is required.'}, status=400)
-        if raw_capture_timestamp is not None:
-            try:
-                captured_at = datetime.fromtimestamp(float(raw_capture_timestamp) / 1000, tz=datetime_timezone.utc)
-            except (TypeError, ValueError, OverflowError, OSError):
-                return Response({'detail': 'Location capture timestamp is invalid.'}, status=400)
-            if abs((now - captured_at).total_seconds()) > 60:
-                return Response({'detail': 'Location must be captured immediately before the attendance action.'}, status=400)
+        try:
+            captured_at = datetime.fromtimestamp(
+                float(data['location_capture_timestamp']) / 1000, tz=datetime_timezone.utc,
+            )
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            return Response({'detail': 'A valid location capture timestamp is required.'}, status=400)
+        error = _capture_error(timezone.now(), captured_at)
+        if error is not None:
+            return error
         with transaction.atomic():
             # Lock the employee row to serialize simultaneous punches.
             locked_employee = EmployeeProfile.objects.select_for_update().get(pk=employee.pk)
@@ -407,8 +428,9 @@ class EmployeeAttendanceAPI(APIView):
                 if existing:
                     return _punch_response(employee, existing, mobile)
             now = timezone.now()
-            if mobile and abs((now - captured_at).total_seconds()) > 60:
-                return Response({'detail': 'Location must be captured immediately before the attendance action.'}, status=400)
+            error = _capture_error(now, captured_at)
+            if error is not None:
+                return error
             previous = PUNCHES.filter(employee=employee).order_by('-timestamp', '-id').first()
             day = _attendance_day(now)
             deadline = _checkout_deadline(day, settings.ATTENDANCE_DAILY_CUTOFF_IST)
@@ -416,6 +438,13 @@ class EmployeeAttendanceAPI(APIView):
             if previous and now < previous.timestamp:
                 return Response({'detail': 'The server clock is behind your last attendance event. Try again.'}, status=409)
             if kind == 'in':
+                # Optional restrictions by employee code. A session retains its
+                # original authorization through checkout, including web sessions.
+                restrictions = getattr(settings, 'ATTENDANCE_ALLOWED_MODES', {})
+                allowed = restrictions.get(locked_employee.employee_id, WORK_MODES)
+                if (work_mode or 'on_site') not in allowed:
+                    return Response({'code': 'work_mode_denied',
+                                     'detail': 'This work mode is not authorized.'}, status=403)
                 if open_checkin and now < _punch_deadline(open_checkin):
                     return Response({'detail': 'You are already checked in.'}, status=409)
                 if now >= deadline:
@@ -427,8 +456,10 @@ class EmployeeAttendanceAPI(APIView):
             if kind == 'out' and mobile and str(data.get('check_in_id')) != str(previous.pk):
                 return Response({'detail': 'The active check-in changed. Refresh and try again.'}, status=409)
             punch_date = previous.date if kind == 'out' else day
-            if kind == 'out' and mobile and previous.work_mode:
-                work_mode = previous.work_mode
+            # Keep the original session classification through checkout.
+            if kind == 'out':
+                work_mode = previous.work_mode or ('on_site' if mobile else None)
+            self.attendance_mode = work_mode if work_mode in WORK_MODES else 'legacy'
             punch = AttendancePunch.objects.create(
                 employee=employee, employee_code=employee.employee_id,
                 punch_type=kind, timestamp=now, date=punch_date,
@@ -436,7 +467,7 @@ class EmployeeAttendanceAPI(APIView):
                 lat=coords[0], lng=coords[1], accuracy=coords[2],
                 location_captured_at=captured_at,
                 address=address, attendance_status='present',
-                work_mode=work_mode, selfie=selfie, distance_from_office=distance,
+                work_mode=work_mode, selfie=selfie, distance_from_office=None,
                 submission_digest=submission_digest, checkout_deadline=deadline if kind == 'in' else None,
             )
             return _punch_response(employee, punch, mobile)

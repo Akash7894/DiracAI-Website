@@ -42,27 +42,24 @@ class MobileAttendanceTests(SimpleTestCase):
         result = self.client.post('/api/employee/session/refresh/', HTTP_ORIGIN='https://example.invalid')
         self.assertEqual(result.status_code, 403)
 
-    def test_low_accuracy_is_rejected_before_geofence_lookup(self):
+    def test_low_accuracy_is_rejected(self):
         self.sign_in_for_punch()
         response = self.client.post(self.punch_url, {
-            'latitude': '0', 'longitude': '0', 'accuracy': '51',
+            'latitude': '0', 'longitude': '0', 'accuracy': '31',
         }, format='json')
         self.assertEqual(response.status_code, 400)
         self.assertIn('accuracy', response.json()['detail'])
 
-    @patch('account.attendance_views._office_distance', return_value=51)
-    @patch('account.attendance_views._office', return_value=SimpleNamespace(radius_meters=50))
-    def test_outside_geofence_is_rejected(self, office, distance):
+    def test_oversized_selfie(self):
         self.sign_in_for_punch()
+        image = SimpleUploadedFile('selfie.jpg', b'x' * (2 * 1024 * 1024 + 1), content_type='image/jpeg')
         response = self.client.post(self.punch_url, {
-            'work_mode': 'on_site', 'latitude': '0', 'longitude': '0', 'accuracy': '10',
+            'work_mode': 'wfh', 'latitude': '0', 'longitude': '0', 'accuracy': '10', 'selfie': image,
         }, format='multipart')
         self.assertEqual(response.status_code, 400)
-        self.assertIn('radius', response.json()['detail'])
+        self.assertIn('2 MB', response.json()['detail'])
 
-    @patch('account.attendance_views._office_distance', return_value=0)
-    @patch('account.attendance_views._office', return_value=SimpleNamespace(radius_meters=50))
-    def test_invalid_image_and_stale_gps_are_rejected(self, office, distance):
+    def test_invalid_image_and_stale_gps_are_rejected(self):
         self.sign_in_for_punch()
         fields = {'work_mode': 'on_site', 'latitude': '0', 'longitude': '0', 'accuracy': '10'}
         invalid = SimpleUploadedFile('selfie.jpg', b'not an image', content_type='image/jpeg')
@@ -82,13 +79,11 @@ class MobileAttendanceTests(SimpleTestCase):
     @patch('account.attendance_views.EmployeeProfile.objects.select_for_update')
     @patch('account.attendance_views.PUNCHES')
     @patch('account.attendance_views._selfie_bytes', return_value=b'validated-photo')
-    @patch('account.attendance_views._office_distance', return_value=0)
-    @patch('account.attendance_views._office', return_value=SimpleNamespace(radius_meters=50))
     def test_duplicate_checkin_and_checkout_without_session_are_conflicts(
-        self, office, distance, selfie, punches, select_for_update, atomic,
+        self, selfie, punches, select_for_update, atomic,
     ):
         self.sign_in_for_punch()
-        select_for_update.return_value.get.return_value = SimpleNamespace(status='active')
+        select_for_update.return_value.get.return_value = SimpleNamespace(status='active', employee_id='test')
         first = punches.filter.return_value.order_by.return_value.first
         instant = timezone.now()
         first.return_value = SimpleNamespace(punch_type='in', timestamp=instant, checkout_deadline=instant + timedelta(hours=1))
@@ -112,13 +107,12 @@ class MobileAttendanceTests(SimpleTestCase):
     @patch('account.attendance_views.AttendancePunch.objects.create')
     @patch('account.attendance_views.PUNCHES')
     @patch('account.attendance_views.LeaveRequest.objects.filter')
-    @patch('account.attendance_views._office_distance', return_value=0)
-    @patch('account.attendance_views._office', return_value=SimpleNamespace(radius_meters=50))
+    @patch('account.attendance_views._office', return_value=SimpleNamespace(latitude=0, longitude=0, radius_meters=1))
     def test_two_sessions_preserve_punches_and_exclude_break(
-        self, office, distance, leaves, punches, create_punch, lock, atomic,
+        self, office, leaves, punches, create_punch, lock, atomic,
     ):
         self.sign_in_for_punch()
-        lock.return_value.get.return_value = SimpleNamespace(status='active')
+        lock.return_value.get.return_value = SimpleNamespace(status='active', employee_id='test')
         leaves.return_value.exists.return_value = False
         events = []
         punches.filter.return_value.order_by.side_effect = lambda *order: (
@@ -160,6 +154,8 @@ class MobileAttendanceTests(SimpleTestCase):
         self.assertEqual([entry['id'] for entry in row['sessions']], [1, 3])
         self.assertEqual([entry['check_out']['id'] for entry in row['sessions']], [2, 4])
         self.assertEqual([entry['work_mode'] for entry in row['sessions']], ['on_site', 'wfh'])
+        office.assert_not_called()
+        self.assertEqual([event.distance_from_office for event in events], [None] * 4)
         self.assertEqual(len({event.selfie for event in events}), 4)
         with patch('account.attendance_views.timezone.now', return_value=instant):
             restored = self.client.get('/api/attendance/today/').json()
@@ -177,3 +173,61 @@ class MobileAttendanceTests(SimpleTestCase):
             self.assertEqual(stored.size, (48, 24))
             self.assertGreater(stored.getpixel((8, 12))[0], 200)
             self.assertGreater(stored.getpixel((40, 12))[2], 180)
+
+    @patch('account.attendance_views.transaction.atomic', return_value=nullcontext())
+    @patch('account.attendance_views.EmployeeProfile.objects.select_for_update')
+    @patch('account.attendance_views.PUNCHES')
+    @patch('account.attendance_views.AttendancePunch.objects.create')
+    @patch('account.attendance_views._punch_response')
+    @patch('account.attendance_views._office')
+    def test_punches_skip_office_and_keep_stored_mode_on_checkout(self, office, respond, create, punches, lock, atomic):
+        from rest_framework.response import Response
+
+        self.sign_in_for_punch()
+        lock.return_value.get.return_value = SimpleNamespace(status='active', employee_id='test')
+        respond.return_value = Response({}, status=201)
+        previous = punches.filter.return_value.order_by.return_value.first
+        instant = datetime.fromisoformat('2026-11-25T09:00:00+05:30')
+        image = BytesIO()
+        Image.new('RGB', (4, 4)).save(image, 'JPEG')
+
+        def post(mode, checkout=False):
+            fields = {
+                'work_mode': mode, 'latitude': '0', 'longitude': '0', 'accuracy': '30',
+                'location_capture_timestamp': str(round(instant.timestamp() * 1000)),
+                'selfie': SimpleUploadedFile('selfie.jpg', image.getvalue(), content_type='image/jpeg'),
+            }
+            if checkout:
+                fields['check_in_id'] = '7'
+            with patch('account.attendance_views.timezone.now', return_value=instant):
+                url = '/api/attendance/check-out/' if checkout else self.punch_url
+                return self.client.post(url, fields, format='multipart')
+
+        office.return_value = None
+        previous.return_value = None
+        self.assertEqual(self.client.get('/api/attendance/office/').status_code, 503)
+        office.reset_mock()
+        office.side_effect = AssertionError('Punches must not query the office')
+        for mode in ('on_site', 'wfh', 'client_site'):
+            with self.subTest(mode=mode):
+                previous.return_value = None
+                self.assertEqual(post(mode).status_code, 201)
+                self.assertIsNone(create.call_args.kwargs['distance_from_office'])
+                previous.return_value = SimpleNamespace(
+                    pk=7, punch_type='in', work_mode=mode, date=instant.date(),
+                    timestamp=instant - timedelta(hours=1), checkout_deadline=instant + timedelta(hours=1),
+                )
+                self.assertEqual(post('on_site', checkout=True).status_code, 201)
+                self.assertEqual(create.call_args.kwargs['work_mode'], mode)
+                self.assertIsNone(create.call_args.kwargs['distance_from_office'])
+        office.assert_not_called()
+
+    def test_office_admin_form_validates_bounds(self):
+        from account.admin import OfficeLocationForm
+
+        fields = dict(name='Test', latitude=90, longitude=-180, radius_meters=1)
+        self.assertTrue(OfficeLocationForm(data=fields).is_valid())
+        for field, value in [('latitude', 91), ('longitude', -181), ('radius_meters', 0)]:
+            with self.subTest(field=field):
+                form = OfficeLocationForm(data={**fields, field: value})
+                self.assertIn(field, form.errors)

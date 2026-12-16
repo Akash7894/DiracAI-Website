@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from datetime import date, time, timedelta
 from ipaddress import ip_network
-from dotenv import dotenv_values, load_dotenv #import wordpress_api
+from dotenv import load_dotenv #import wordpress_api
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -60,19 +60,14 @@ ALLOWED_HOSTS += os.environ.get('DIRACPULSE_ALLOWED_HOSTS', '').split()
 
 DIRACPULSE_WEB_ORIGINS = os.environ.get('DIRACPULSE_WEB_ORIGINS', '').split()
 
-# Read MSG91 credentials and parameters directly from the backend .env.
+if DEBUG and DIRACPULSE_DEV_LAN_HOST and DIRACPULSE_DEV_LAN_HOST not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(DIRACPULSE_DEV_LAN_HOST)
 
-_msg91_env = dotenv_values(BASE_DIR / '.env', interpolate=False)
-
-MSG91_AUTH_KEY = (_msg91_env.get('MSG91_AUTH_KEY') or '').strip()
-
-MSG91_TEMPLATE_ID = (_msg91_env.get('MSG91_TEMPLATE_ID') or '65e8726fd6fc053b95688c52').strip()
-
-MSG91_OTP_LENGTH = int(_msg91_env.get('MSG91_OTP_LENGTH') or '4')
-
-MSG91_OTP_EXPIRY = int(_msg91_env.get('MSG91_OTP_EXPIRY') or '5')
-
-del _msg91_env
+# load_dotenv fills missing variables from this checkout's .env.
+MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '').strip()
+MSG91_TEMPLATE_ID = os.environ.get('MSG91_TEMPLATE_ID', '65e8726fd6fc053b95688c52').strip()
+MSG91_OTP_LENGTH = int(os.environ.get('MSG91_OTP_LENGTH', '4'))
+MSG91_OTP_EXPIRY = int(os.environ.get('MSG91_OTP_EXPIRY', '5'))
 
 OTP_RESEND_COOLDOWN_SECONDS = int(os.environ.get('OTP_RESEND_COOLDOWN_SECONDS', '60'))
 
@@ -158,7 +153,7 @@ ATTENDANCE_HOLIDAYS_IST = frozenset(
 
 
  
-#BASE_URL = "http://192.168.29.12:8000"
+BASE_URL = "http://192.168.29.12:8000"
 BASE_URL = "http://127.0.0.1:8000"# development
 #BASE_URL ="https://tgrwa.in"  #production
 
@@ -259,7 +254,7 @@ DATABASES = {
         'USER': 'diracai',
         'PASSWORD': '1234',
         'HOST': '127.0.0.1',   # IMPORTANT
-        'PORT': '5433',
+        'PORT': '5432',
     } 
 }
 # from account.employee_models import EmployeeProfile, EmployeeTicket

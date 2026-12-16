@@ -33,4 +33,16 @@ fi
 export DIRACPULSE_ALLOWED_HOSTS="${DIRACPULSE_ALLOWED_HOSTS:-} $host 10.0.2.2"
 export DIRACPULSE_DEV_LAN_HOST="$host"
 printf 'DiracPulse API on http://%s:8000/api (listen address %s)\n' "$host" "$bind"
-exec .venv310/bin/python manage.py runserver "$bind:8000" --settings="$settings_module"
+python_bin=${DIRACPULSE_PYTHON:-}
+if [[ -z "$python_bin" ]]; then
+  for candidate in .venv310/bin/python venv310/bin/python; do
+    if [[ -x "$candidate" ]]; then
+      python_bin="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$python_bin" ]]; then
+  python_bin=python3
+fi
+exec "$python_bin" manage.py runserver "$bind:8000" --settings="$settings_module"
