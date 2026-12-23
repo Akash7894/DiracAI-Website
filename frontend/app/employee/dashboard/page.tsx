@@ -4,6 +4,8 @@ import { API_URL } from "@/lib/config";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useAuth from "@/hooks/useAuth";
+import AttendancePanel from "@/components/employee/AttendancePanel";
+import AttendanceHistory from "@/components/employee/AttendanceHistory";
 import { getEmployeeAccessToken } from "@/lib/auth-tokens";
 import Image from "next/image";
 import Link from "next/link";
@@ -492,12 +494,15 @@ let cachedDashboard: {
 } | null = null;
 
 export default function EmployeeDashboard() {
-  const { user, loading: authLoading, logout, isLoggingOut } = useAuth("employee") as any;
+  const auth = useAuth("employee");
+  const { user, employeeUser, loading: authLoading, logout, isLoggingOut } = auth as any;
   const router = useRouter();
+  const canOpenTickets = Boolean(employeeUser && employeeUser.role !== "hr");
 
   const [employee, setEmployee] = useState<Employee | null>(() => cachedDashboard?.employee ?? null);
   const [loading, setLoading] = useState(() => !cachedDashboard);
   const [activeTab, setActiveTab] = useState("profile");
+  const [attendanceRevision, setAttendanceRevision] = useState(0);
   const lastTabRef = useRef("profile");
 
   useEffect(() => {
@@ -2280,7 +2285,7 @@ export default function EmployeeDashboard() {
   }, [getAuthHeader]);
 
   useEffect(() => {
-    if (activeTab === "tickets") {
+    if (canOpenTickets && activeTab === "tickets") {
       fetchEmployeeTickets();
     }
 
@@ -2288,11 +2293,12 @@ export default function EmployeeDashboard() {
       fetchEmployeeProjects();
     }
 
-    if (activeTab === "daily-reports") {
+    if (canOpenTickets && activeTab === "daily-reports") {
       fetchEmployeeTickets();
     }
   }, [
     activeTab,
+    canOpenTickets,
     fetchEmployeeTickets,
     fetchEmployeeProjects,
   ]);
@@ -2543,8 +2549,8 @@ export default function EmployeeDashboard() {
 
 
         {/* Tabs */}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="grid w-full grid-cols-5 bg-gray-100 p-1 rounded-lg h-auto">
+        <Tabs value={activeTab === "tickets" && !canOpenTickets ? "profile" : activeTab} onValueChange={setActiveTab} className="w-full">
+          <TabsList className={`grid w-full ${canOpenTickets ? "grid-cols-5" : "grid-cols-4"} bg-gray-100 p-1 rounded-lg h-auto`}>
             <TabsTrigger value="profile" className="min-w-0 px-1 text-xs sm:text-sm">
               Profile
             </TabsTrigger>
@@ -2556,7 +2562,7 @@ export default function EmployeeDashboard() {
             {/* <TabsTrigger value="overtime">Overtime</TabsTrigger> */}
             {/* <TabsTrigger value="documents">Documents</TabsTrigger> */}
 
-            <TabsTrigger
+            {canOpenTickets && <TabsTrigger
               value="tickets"
               className="min-w-0 px-1 text-xs sm:text-sm flex items-center justify-center gap-1"
             >
@@ -2566,7 +2572,7 @@ export default function EmployeeDashboard() {
                   {ticketCounts.total}
                 </span>
               )}
-            </TabsTrigger>
+            </TabsTrigger>}
 
             <TabsTrigger
               value="projects"
@@ -2597,109 +2603,116 @@ export default function EmployeeDashboard() {
 
           {/* Profile Tab */}
           <TabsContent value="profile" className="space-y-6">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <CardTitle>Employee Profile</CardTitle>
-                {!editMode ? (
-                  <Button variant="outline" size="sm" onClick={() => setEditMode(true)}>
-                    <Edit2 className="w-4 h-4 mr-2" />
-                    Edit
-                  </Button>
-                ) : (
-                  <div className="flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setEditMode(false);
-                        setEditProfile(employee);
-                      }}
-                    >
-                      Cancel
+            <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+              <Card className="h-full rounded-2xl border-slate-200 shadow-sm">
+                <CardHeader className="flex flex-row items-center justify-between space-y-0">
+                  <CardTitle>Employee Profile</CardTitle>
+                  {!editMode ? (
+                    <Button variant="outline" size="sm" onClick={() => setEditMode(true)}>
+                      <Edit2 className="w-4 h-4 mr-2" />
+                      Edit
                     </Button>
-                    <Button size="sm" onClick={handleProfileUpdate}>
-                      <Save className="w-4 h-4 mr-2" />
-                      Save
-                    </Button>
-                  </div>
-                )}
-              </CardHeader>
-              <CardContent>
-                <div className="grid md:grid-cols-2 gap-6">
-                  {[
-                    {
-                      label: "Employee ID",
-                      key: "employee_id",
-                      editable: false,
-                    },
-                    {
-                      label: "Name",
-                      key: "name",
-                      editable: editMode,
-                    },
-                    {
-                      label: "Email",
-                      key: "email",
-                      editable: false,
-                      value: resolvedEmail || "-",
-                    },
-                    {
-                      label: "Phone",
-                      key: "phone",
-                      editable: false,
-                      value: resolvedPhone || "-",
-                    },
-                    {
-                      label: "Designation",
-                      key: "designation",
-                      editable: false,
-                    },
-                    {
-                      label: "Location",
-                      key: "location",
-                      editable: editMode,
-                    },
-                    {
-                      label: "Employment Type",
-                      key: "employment_type",
-                      editable: false,
-                    },
-                    {
-                      label: "Qualification",
-                      key: "qualification",
-                      editable: editMode,
-                    },
-                    {
-                      label: "Status",
-                      key: "status",
-                      editable: false,
-                    },
-                  ].map((field) => (
-                    <div key={field.key}>
-                      <Label className="text-sm font-medium text-gray-600">
-                        {field.label}
-                      </Label>
-                      {field.editable ? (
-                        <Input
-                          value={editProfile[field.key as keyof Employee] as string}
-                          onChange={(e) =>
-                            setEditProfile({
-                              ...editProfile,
-                              [field.key]: e.target.value,
-                            })
-                          }
-                          className="mt-1"
-                        />
-                      ) : (
-                        <p className="text-gray-900 font-medium mt-1">
-                          {("value" in field ? (field as any).value : (employee[field.key as keyof Employee] as string)) || "-"}
-                        </p>
-                      )}
+                  ) : (
+                    <div className="flex gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setEditMode(false);
+                          setEditProfile(employee);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                      <Button size="sm" onClick={handleProfileUpdate}>
+                        <Save className="w-4 h-4 mr-2" />
+                        Save
+                      </Button>
                     </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
+                  )}
+                </CardHeader>
+                <CardContent>
+                  <div className="grid md:grid-cols-2 gap-6">
+                    {[
+                      {
+                        label: "Employee ID",
+                        key: "employee_id",
+                        editable: false,
+                      },
+                      {
+                        label: "Name",
+                        key: "name",
+                        editable: editMode,
+                      },
+                      {
+                        label: "Email",
+                        key: "email",
+                        editable: false,
+                        value: resolvedEmail || "-",
+                      },
+                      {
+                        label: "Phone",
+                        key: "phone",
+                        editable: false,
+                        value: resolvedPhone || "-",
+                      },
+                      {
+                        label: "Designation",
+                        key: "designation",
+                        editable: false,
+                      },
+                      {
+                        label: "Location",
+                        key: "location",
+                        editable: editMode,
+                      },
+                      {
+                        label: "Employment Type",
+                        key: "employment_type",
+                        editable: false,
+                      },
+                      {
+                        label: "Qualification",
+                        key: "qualification",
+                        editable: editMode,
+                      },
+                      {
+                        label: "Status",
+                        key: "status",
+                        editable: false,
+                      },
+                    ].map((field) => (
+                      <div key={field.key}>
+                        <Label className="text-sm font-medium text-gray-600">
+                          {field.label}
+                        </Label>
+                        {field.editable ? (
+                          <Input
+                            value={editProfile[field.key as keyof Employee] as string}
+                            onChange={(e) =>
+                              setEditProfile({
+                                ...editProfile,
+                                [field.key]: e.target.value,
+                              })
+                            }
+                            className="mt-1"
+                          />
+                        ) : (
+                          <p className="text-gray-900 font-medium mt-1">
+                            {("value" in field ? (field as any).value : (employee[field.key as keyof Employee] as string)) || "-"}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+              <AttendancePanel
+                fetcher={auth.authFetch}
+                onRecorded={() => setAttendanceRevision(current => current + 1)}
+              />
+            </div>
+            <AttendanceHistory fetcher={auth.authFetch} attendanceRevision={attendanceRevision} />
           </TabsContent>
 
           {/* Leaves Tab - hidden for now */}

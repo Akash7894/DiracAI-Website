@@ -1,5 +1,6 @@
 "use client";
 
+import useAuth from "@/hooks/useAuth";
 import { useEffect, useMemo, useState } from "react";
 import {
   Award, Copy, ExternalLink, Eye, FileText, Pencil, Plus,
@@ -8,7 +9,6 @@ import {
 
 import { API_URL } from "@/lib/config";
 import { resolveMediaUrl } from "@/lib/media";
-import { getAdminAccessToken } from "@/lib/auth-tokens";
 
 type Certificate = Record<string, any>;
 type Employee = Record<string, any>;
@@ -117,15 +117,14 @@ export default function EmployeeCertificates() {
   const [form, setForm] = useState<FormValues>(emptyForm());
   const [saving, setSaving] = useState(false);
 
-  const token = () => getAdminAccessToken() || "";
-  const headers = () => ({ Authorization: `Bearer ${token()}` });
+  const { authFetch } = useAuth("admin");
 
   const load = async () => {
     setLoading(true); setError("");
     try {
       const [certificateResponse, employeeResponse] = await Promise.all([
-        fetch(`${API_URL}/api/employee-certificates/`, { headers: headers() }),
-        fetch(`${API_URL}/api/employees/list/`, { headers: headers() }),
+        authFetch(`${API_URL}/api/employee-certificates/`),
+        authFetch(`${API_URL}/api/employees/list/`),
       ]);
       if (!certificateResponse.ok) throw new Error("Could not load employee certificates. Please check your login and backend connection.");
       setCertificates(asList(await certificateResponse.json()));
@@ -166,7 +165,7 @@ export default function EmployeeCertificates() {
     if (form.signature) body.append("signature", form.signature);
     if (form.stamp) body.append("stamp", form.stamp);
     try {
-      const response = await fetch(`${API_URL}/api/employee-certificates/${editing ? `${editing.id}/` : ""}`, { method: editing ? "PUT" : "POST", headers: headers(), body });
+      const response = await authFetch(`${API_URL}/api/employee-certificates/${editing ? `${editing.id}/` : ""}`, { method: editing ? "PUT" : "POST", body });
       if (!response.ok) {
         const detail = await response.json().catch(() => null);
         throw new Error(typeof detail === "object" ? Object.values(detail || {}).flat().join(" ") : "Unable to save the certificate.");
@@ -178,7 +177,7 @@ export default function EmployeeCertificates() {
   const remove = async (certificate: Certificate) => {
     if (!window.confirm(`Delete ${certificate.certificate_number || "this certificate"}?`)) return;
     try {
-      const response = await fetch(`${API_URL}/api/employee-certificates/${certificate.id}/`, { method: "DELETE", headers: headers() });
+      const response = await authFetch(`${API_URL}/api/employee-certificates/${certificate.id}/`, { method: "DELETE" });
       if (!response.ok) throw new Error("Unable to delete the certificate.");
       await load();
     } catch (err: any) { setError(err?.message || "Unable to delete the certificate."); }

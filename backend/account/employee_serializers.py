@@ -211,6 +211,8 @@ class EmployeeLoginSerializer(serializers.Serializer):
                 code='authorization'
             )
 
+        self.audit_actor = user
+
         # Verify password
         if not user.check_password(password):
             raise serializers.ValidationError(
@@ -228,7 +230,7 @@ class EmployeeLoginSerializer(serializers.Serializer):
             )
 
         # Check active status
-        if employee_profile.status != 'active':
+        if not user.is_active or employee_profile.status != 'active':
             raise serializers.ValidationError(
                 'This employee account is inactive. Please contact admin.',
                 code='inactive'
@@ -300,37 +302,15 @@ class EmployeeRegisterSerializer(serializers.Serializer):
 
 
 class EmployeeTokenSerializer(serializers.Serializer):
-    """
-    Serializer to return JWT tokens for authenticated employee
-    """
-    access = serializers.SerializerMethodField()
-    refresh = serializers.SerializerMethodField()
-    employee = EmployeeProfileSerializer(read_only=True)
-
-    def get_access(self, obj):
-        """Get access token from user"""
-        user = obj.get('user')
-        if user:
-            refresh = RefreshToken.for_user(user)
-            return str(refresh.access_token)
-        return None
-
-    def get_refresh(self, obj):
-        """Get refresh token from user"""
-        user = obj.get('user')
-        if user:
-            refresh = RefreshToken.for_user(user)
-            return str(refresh)
-        return None
-
     def to_representation(self, instance):
-        """Use employee_profile instead of user in response"""
-        ret = super().to_representation(instance)
-        if 'user' in instance:
-            ret['employee'] = EmployeeProfileSerializer(
-                instance['user'].employee_profile
-            ).data
-        return ret
+        user = instance["user"]
+        refresh = RefreshToken.for_user(user)
+        refresh["audit_session"] = instance["audit_session"]
+        return {
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+            "employee": EmployeeProfileSerializer(user.employee_profile).data,
+        }
 
 
 class PublicEmployeeSerializer(serializers.ModelSerializer):
@@ -522,6 +502,7 @@ class EmployeeAdminSerializer(serializers.ModelSerializer):
             'documents_submitted_to_admin',
             'status',
             'is_active',
+            'assigned_hr',
             'has_password',
             'private_project',
             'private_project_title',
@@ -816,6 +797,7 @@ class EmployeeAdminListSerializer(serializers.ModelSerializer):
             'qualification',
             'status',
             'is_active',
+            'assigned_hr',
             'private_project',
             'private_project_title',
             'linkedin_url',

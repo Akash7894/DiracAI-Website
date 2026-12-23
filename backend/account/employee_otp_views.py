@@ -110,6 +110,8 @@ class EmployeeOTPView(APIView):
 
     @sensitive_variables()
     def post(self, request):
+        if self.operation == 'verify':
+            request._request.employee_auth_event = ("login", None)
         logger.info('OTP request received operation=%s legacy=%s', self.operation, self.legacy)
         client = 'legacy' if self.legacy else request.query_params.get('client', 'diracpulse-native')
         if client not in ('legacy', 'diracpulse-native', 'diracpulse-web') or (
@@ -200,7 +202,9 @@ class EmployeeOTPView(APIView):
     def _verified_response(self, request, client, employee):
         if self.legacy:
             return _employee_password_response(request, employee.user, message='OTP verified successfully')
+        request._request.employee_auth_event = ("login", employee.user)
         tokens = start_session(employee.user)
+        request._request.employee_audit_correlation = tokens["session_id"]
         response = _diracpulse_response(request, tokens, web=client == 'diracpulse-web')
         response.data['employee'] = EmployeeProfileSerializer(employee, context={'request': request}).data
         return response

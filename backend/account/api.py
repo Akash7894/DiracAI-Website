@@ -24,6 +24,9 @@ from account.employee_models import EmployeeProfile, CurrentProjectPlan
 from account.employee_serializers import CurrentProjectPlanSerializer, PrivateProjectPlanSerializer
 from account.pagination import DefaultPageNumberPagination, wants_pagination
 
+from .hr_access import AdministratorContentWrites, can_manage_company, is_administrator, is_hr
+
+
 class DebugForce200Mixin:
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
@@ -87,7 +90,7 @@ class AdminImageUploadAPI(ImageUploadAPI):
         )
 
 
-class TestimonialAPI(APIView):
+class TestimonialAPI(AdministratorContentWrites, APIView):
     """
     API endpoint for testimonials
     GET: List all active testimonials
@@ -119,7 +122,7 @@ class TestimonialAPI(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
-class TestimonialDetailAPI(APIView):
+class TestimonialDetailAPI(AdministratorContentWrites, APIView):
     """
     API endpoint for individual testimonial
     GET: Retrieve single testimonial
@@ -196,7 +199,7 @@ class AdminDashboardAPI(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not (request.user.is_staff or request.user.is_superuser):
+        if not is_administrator(request.user):
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         
         return Response({
@@ -219,7 +222,7 @@ class AdminDashboardAPI(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 # ------------------ SERVICE API ------------------
-class ServiceAPI(APIView):
+class ServiceAPI(AdministratorContentWrites, APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     
     def get_permissions(self):
@@ -449,7 +452,7 @@ class ServiceAPI(APIView):
         )
 
 # ------------------ GIS SERVICE API ------------------
-class GisServiceAPI(APIView):
+class GisServiceAPI(AdministratorContentWrites, APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_permissions(self):
@@ -759,7 +762,7 @@ class ServiceBySlugAPI(APIView):
 
 
 # ------------------ IT SOLUTION API ------------------
-class ITSolutionAPI(APIView):
+class ITSolutionAPI(AdministratorContentWrites, APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_permissions(self):
@@ -1006,7 +1009,7 @@ def _is_admin(user):
     return bool(user and getattr(user, "is_authenticated", False) and (getattr(user, "is_staff", False) or getattr(user, "is_superuser", False) or getattr(user, "is_admin", False)))
 
 def _can_manage_projects(user):
-    if not user or not getattr(user, "is_authenticated", False):
+    if is_hr(user) or not user or not getattr(user, "is_authenticated", False):
         return False
     if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False) or getattr(user, "is_admin", False):
         return True
@@ -1074,6 +1077,15 @@ def _preserve_private_plan_before_project_delete(project):
 
 class ProjectDraftAPI(DebugForce200Mixin, APIView):
     permission_classes = [AllowAny]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if is_hr(request.user):
+            from rest_framework.exceptions import PermissionDenied
+
+            self.disable_force_200 = True
+            raise PermissionDenied("Project Management access is required.")
+
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def _payload(self, data=None):
@@ -1132,6 +1144,8 @@ class ProjectAPI(APIView):
 ).order_by("sortOrder")
         if pk is not None:
             if request.query_params.get("include_plan") in ("1", "true", "yes"):
+                if not _can_manage_projects(request.user):
+                    return Response({"detail": "Forbidden"}, status=403)
                 project = (
                     Project.objects.select_related("project_manager", "current_project_plan", "private_project_plan")
                     .prefetch_related(
@@ -1364,6 +1378,8 @@ class ProjectMembershipsAPI(APIView):
     permission_classes = [IsAuthenticated]
 
     def _can_manage(self, user, project):
+        if is_hr(user):
+            return False
         if _is_admin(user) or _can_manage_projects(user):
             return True
         return bool(project and getattr(project, "project_manager_id", None) == getattr(user, "id", None))
@@ -1439,6 +1455,8 @@ class ProjectMembershipDetailAPI(APIView):
             return None
 
     def _can_manage(self, user, project):
+        if is_hr(user):
+            return False
         if _is_admin(user) or _can_manage_projects(user):
             return True
         return bool(project and getattr(project, "project_manager_id", None) == getattr(user, "id", None))
@@ -1465,7 +1483,7 @@ class ProjectMembershipDetailAPI(APIView):
 
 
 # ------------------ GALLERY API ------------------
-class GalleryAPI(APIView):
+class GalleryAPI(AdministratorContentWrites, APIView):
     def get_permissions(self):
         if self.request.method == 'GET':
             return []
@@ -1484,7 +1502,7 @@ class GalleryAPI(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
-class GalleryDetailAPI(APIView):
+class GalleryDetailAPI(AdministratorContentWrites, APIView):
     def get_permissions(self):
         if self.request.method == 'GET':
             return []
@@ -1519,7 +1537,7 @@ class GalleryDetailAPI(APIView):
 
 
 # ------------------ PRODUCT API (COMPLETELY REWRITTEN) ------------------
-class ProductAPI(APIView):
+class ProductAPI(AdministratorContentWrites, APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_permissions(self):
@@ -1745,7 +1763,7 @@ class ProductAPI(APIView):
 
 
 # ------------------ PRODUCT GALLERY API ------------------
-class ProductGalleryAPI(APIView):
+class ProductGalleryAPI(AdministratorContentWrites, APIView):
     parser_classes = [MultiPartParser, FormParser]
     
     def get_permissions(self):
@@ -1808,7 +1826,7 @@ class ProductGalleryAPI(APIView):
 from .models import CompanyCertificate
 from .serializers import CompanyCertificateSerializer
 
-class CompanyCertificateAPI(APIView):
+class CompanyCertificateAPI(AdministratorContentWrites, APIView):
     # permission_classes = [IsAuthenticated] # Adjust if needed
 
     def get(self, request, pk=None):
@@ -1855,13 +1873,7 @@ class EmployeeCertificateAPI(APIView):
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
-    @staticmethod
-    def _is_admin(user):
-        return bool(
-            getattr(user, "is_admin", False)
-            or getattr(user, "is_staff", False)
-            or getattr(user, "is_superuser", False)
-        )
+    _is_admin = staticmethod(can_manage_company)
 
     def _forbidden_if_not_admin(self, request):
         if not self._is_admin(request.user):

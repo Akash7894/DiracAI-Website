@@ -756,7 +756,7 @@ export default function EmployeeTicketManagement({
 
               <Button
                 size="sm"
-                onClick={() => router.push("/admin1/dashboard/tickets/new")}
+                onClick={() => router.push(`${auth.companyBase}/dashboard/tickets/new`)}
               >
                 <Plus className="mr-2 h-4 w-4" />
                 Create Ticket
@@ -1003,7 +1003,7 @@ export default function EmployeeTicketManagement({
                 return (
                   <Link
                     key={ticket.id}
-                    href={`/admin1/dashboard/tickets/${ticket.id}`}
+                    href={`${auth.companyBase}/dashboard/tickets/${ticket.id}`}
                     className="group block border-b border-slate-200 bg-white px-5 py-4 transition-colors duration-150 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                   >
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">

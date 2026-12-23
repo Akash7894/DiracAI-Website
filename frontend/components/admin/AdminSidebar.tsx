@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { useState, Suspense } from "react";
-import { useAuthContext } from "@/context/AuthContext";
+import useAuth from "@/hooks/useAuth";
 import {
   LayoutDashboard,
   Users,
@@ -33,7 +33,8 @@ import {
   UserRoundCheck,
 } from "lucide-react";
 
-const companyItems = [
+const companyItems: { tab?: string; href?: string; special?: string; label: string; icon: typeof Activity }[] = [
+  { href: "/admin1/dashboard/activity", label: "Activity Info", icon: Activity },
   {
     tab: "employees",
     icon: UserPlus,
@@ -156,18 +157,20 @@ function AdminSidebarContent({
 
   const currentTab = searchParams?.get("tab") ?? "employees";
 
-  const isBenchPage = pathname === "/admin1/bench";
-
   const isProjectTabActive = projectItems.some(
     (item) => item.tab === currentTab
   );
 
-  const auth = useAuthContext();
+  const auth = useAuth();
+  const hr = auth.companyRole === "hr";
+  const dashboard = `${auth.companyBase}/dashboard`;
+  const isBenchPage = pathname === `${auth.companyBase}/bench`;
+  const visibleCompanyItems = companyItems.filter(item => !hr || (item.tab !== "current-projects" && item.tab !== "tickets" && item.label !== "Activity Info"));
   const [projectOpen, setProjectOpen] = useState(isProjectTabActive);
 
   const handleLogout = async () => {
     try {
-      await auth.adminLogout();
+      await (hr ? auth.employeeLogout() : auth.adminLogout());
     } catch (err) {
       console.error("Admin logout error:", err);
     }
@@ -183,7 +186,8 @@ function AdminSidebarContent({
     }
 
     if (href && href !== "/admin1/dashboard") {
-      return pathname === href || pathname.startsWith(`${href}/`);
+      const scopedHref = href.replace(/^\/admin1/, auth.companyBase);
+      return pathname === scopedHref || pathname.startsWith(`${scopedHref}/`);
     }
 
     if (
@@ -191,18 +195,18 @@ function AdminSidebarContent({
       href === "/admin1/dashboard" &&
       !searchParams?.get("tab")
     ) {
-      return pathname === "/admin1/dashboard";
+      return pathname === dashboard;
     }
 
     if (tab) {
       if (tab === "tickets") {
         return (
-          (pathname === "/admin1/dashboard" && currentTab === "tickets") ||
-          pathname.startsWith("/admin1/dashboard/tickets")
+          (pathname === dashboard && currentTab === "tickets") ||
+          pathname.startsWith(`${dashboard}/tickets`)
         );
       }
 
-      return pathname === "/admin1/dashboard" && currentTab === tab;
+      return pathname === dashboard && currentTab === tab;
     }
 
     return false;
@@ -212,13 +216,13 @@ function AdminSidebarContent({
     tab?: string,
     href?: string
   ) => {
-    if (href) return href;
+    if (href) return href.replace(/^\/admin1/, auth.companyBase);
 
     if (tab === "tickets") {
-      return "/admin1/dashboard/tickets";
+      return `${dashboard}/tickets`;
     }
 
-    return `/admin1/dashboard?tab=${tab}`;
+    return `${dashboard}?tab=${tab}`;
   };
 
   const SidebarContent = (
@@ -242,7 +246,7 @@ function AdminSidebarContent({
               className="overflow-hidden min-w-0"
             >
               <p className="text-white font-extrabold text-sm tracking-wide whitespace-nowrap">
-                DiracAI Admin
+                {hr ? "HR" : "DiracAI Admin"}
               </p>
 
               <p className="text-blue-400 text-[10px] font-medium whitespace-nowrap flex items-center gap-1">
@@ -302,13 +306,13 @@ function AdminSidebarContent({
               </span>
 
               <span className="text-[10px] bg-blue-950/80 text-blue-300 border border-blue-800/60 px-1.5 py-0.2 rounded-full font-mono">
-                11
+                {visibleCompanyItems.length}
               </span>
             </div>
           )}
 
           <div className="space-y-1">
-            {companyItems.map((item) => {
+            {visibleCompanyItems.map((item) => {
               const active = isActive(
                 item.tab,
                 item.href,
@@ -319,7 +323,7 @@ function AdminSidebarContent({
 
               return (
                 <Link
-                  key={item.special || item.tab}
+                  key={item.special || item.tab || item.href}
                   href={href}
                   onClick={() => setMobileOpen(false)}
                 >
@@ -380,8 +384,7 @@ function AdminSidebarContent({
           </div>
         </div>
 
-        {/* Website Management */}
-        <div className="pt-2 border-t border-slate-900">
+        {!hr && <div className="pt-2 border-t border-slate-900">
           <button
             type="button"
             onClick={() => setProjectOpen(!projectOpen)}
@@ -508,7 +511,7 @@ function AdminSidebarContent({
               })}
             </motion.div>
           )}
-        </div>
+        </div>}
       </nav>
 
       {/* Logout */}

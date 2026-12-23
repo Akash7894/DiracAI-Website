@@ -20,7 +20,7 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.renderers import JSONRenderer, BrowsableAPIRenderer
 from django.core.files.uploadedfile import UploadedFile
 
-from account.authentication import QuietJWTAuthentication
+from account.authentication import CookieJWTAuthentication, QuietJWTAuthentication
 from account.diracpulse_sessions import revoke_employee_sessions
 
 from account.employee_models import (
@@ -53,6 +53,9 @@ from account.employee_serializers import (
     DailyReportSerializer,
 )
 
+from .activity import record_activity
+from .hr_access import RestrictTicketAccess, account_role, can_manage_company, is_hr
+
 User = get_user_model()
 
 
@@ -60,6 +63,8 @@ class DebugForce200Mixin:
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
         if getattr(self, "disable_force_200", False):
+            return response
+        if response.status_code in (401, 403) and is_hr(request.user):
             return response
         if not getattr(settings, "DEBUG", False):
             return response
@@ -90,7 +95,7 @@ def _is_admin(user):
 
 
 def _can_manage_projects(user):
-    if not user or not getattr(user, "is_authenticated", False):
+    if is_hr(user) or not user or not getattr(user, "is_authenticated", False):
         return False
     if (
         getattr(user, "is_superuser", False)
@@ -110,6 +115,26 @@ def _can_manage_projects(user):
     ):
         return True
     return False
+
+
+def _hr_protected_employee_write(request, employee=None):
+    if not is_hr(request.user):
+        return False
+    if employee and (_is_admin(employee.user) or _can_manage_projects(employee.user) or Project.objects.filter(project_manager_id=employee.user_id).exists()):
+        return True
+    fields = {
+        "assigned_hr", "is_hr", "role", "is_staff", "is_superuser", "is_admin", "usertype",
+        "groups", "user_permissions", "private_project", "private_project_id",
+        "current_project", "current_project_id",
+    }
+    if employee:
+        fields.add("password")
+    allowed_empty = {"private_project", "private_project_id", "current_project", "current_project_id"}
+    return (
+        bool((fields - allowed_empty).intersection(request.data))
+        or any(request.data.get(field) not in (None, "") for field in allowed_empty)
+        or "project manager" in str(request.data.get("designation", "")).lower()
+    )
 
 
 def _normalize_document_status(value):
@@ -321,7 +346,7 @@ class EmployeesAPI(DebugForce200Mixin, APIView):
         full = request.query_params.get("full") in ("1", "true", "yes")
         want_full = include_documents or full
 
-        if _is_admin(request.user):
+        if can_manage_company(request.user):
             serializer_cls = (
                 EmployeeAdminSerializer if want_full else EmployeeAdminListSerializer
             )
@@ -366,8 +391,11 @@ class EmployeesAPI(DebugForce200Mixin, APIView):
         )
 
     def post(self, request):
-        if not _is_admin(request.user):
+        if not can_manage_company(request.user):
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
+        if _hr_protected_employee_write(request):
+            return Response({"detail": "Restricted employee fields."}, status=403)
 
         name = request.data.get("name", "")
         password = request.data.get("password", None)
@@ -538,7 +566,7 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
         employee = self.get_object(pk)
         if not employee:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        if _is_admin(request.user):
+        if can_manage_company(request.user):
             return Response(
                 EmployeeAdminSerializer(employee, context={"request": request}).data,
                 status=status.HTTP_200_OK,
@@ -561,7 +589,10 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
         if not employee:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if _is_admin(request.user):
+        if _hr_protected_employee_write(request, employee):
+            return Response({"detail": "Restricted employee fields."}, status=403)
+
+        if can_manage_company(request.user) and (employee.user_id != request.user.pk or _is_admin(request.user)):
             name = request.data.get("name", None)
             password = request.data.get("password", None)
 
@@ -619,9 +650,21 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
                 partial=True,
                 context={"request": request, "name": name, "password": password},
             )
+            previous_status = employee.status
+            previously_hr = employee.assigned_hr
             try:
-                serializer.is_valid(raise_exception=True)
-                employee = serializer.save()
+                with transaction.atomic():
+                    serializer.is_valid(raise_exception=True)
+                    employee = serializer.save()
+                    if previous_status != employee.status:
+                        request._request.employee_audit_changes = {
+                            "status": {"previous": previous_status, "updated": employee.status}
+                        }
+                    if previously_hr and not employee.assigned_hr:
+                        record_activity(
+                            request, "employees", "hr_revoked", entity_id=employee.pk,
+                            changes={"assigned_hr": {"previous": True, "updated": False}},
+                        )
             except ValidationError as exc:
                 return Response(
                     getattr(exc, "detail", {"detail": "Invalid data"}),
@@ -671,7 +714,7 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
                                 EmployeeAdminSerializer(
                                     employee, context={"request": request}
                                 ).data
-                                if _is_admin(request.user)
+                                if can_manage_company(request.user)
                                 else EmployeeProfileSerializer(
                                     employee, context={"request": request}
                                 ).data
@@ -699,7 +742,7 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
                             EmployeeAdminSerializer(
                                 employee, context={"request": request}
                             ).data
-                            if _is_admin(request.user)
+                            if can_manage_company(request.user)
                             else EmployeeProfileSerializer(
                                 employee, context={"request": request}
                             ).data
@@ -707,6 +750,14 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
                         status=status.HTTP_200_OK,
                     )
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
+        if (
+            "project manager" in str(request.data.get("designation", "")).lower()
+            and request.data.get("designation") != employee.designation
+        ) or any(field in request.data for field in (
+            "private_project", "private_project_id", "current_project", "current_project_id",
+        )):
+            return Response({"detail": "Project assignment requires management access."}, status=403)
 
         payload = {}
         for field in (
@@ -760,21 +811,33 @@ class EmployeeDetailAPI(DebugForce200Mixin, APIView):
         return self.patch(request, pk)
 
     def delete(self, request, pk):
-        if not _is_admin(request.user):
+        if not can_manage_company(request.user):
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         employee = self.get_object(pk)
         if not employee:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        if (is_hr(request.user) and employee.user_id == request.user.pk) or _hr_protected_employee_write(request, employee):
+            return Response({"detail": "Restricted employee account."}, status=403)
         user = employee.user
-        employee.delete()
-        user.delete()
+        with transaction.atomic():
+            if employee.assigned_hr:
+                record_activity(
+                    request, "employees", "hr_revoked", entity_id=employee.pk,
+                    changes={"assigned_hr": {"previous": True, "updated": False}},
+                )
+            employee.delete()
+            user.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class EmployeeDocumentFileAPI(DebugForce200Mixin, APIView):
-    permission_classes = [AllowAny]
+class EmployeeDocumentFileAPI(APIView):
+    permission_classes = [IsAuthenticated]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
 
     def get(self, request, pk, doc_id):
+        requester = getattr(request.user, "employee_profile", None)
+        if not can_manage_company(request.user) and getattr(requester, "pk", None) != pk:
+            return Response({"detail": "Forbidden"}, status=403)
         employee = EmployeeProfile.objects.filter(pk=pk).first()
         if not employee:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -803,7 +866,7 @@ class LeaveRequestsAPI(DebugForce200Mixin, APIView):
         employee_param = request.query_params.get("employee")
         employee = _resolve_employee(employee_param)
 
-        if _is_admin(request.user):
+        if can_manage_company(request.user):
             qs = LeaveRequest.objects.select_related("employee", "employee__user").all()
             if employee:
                 qs = qs.filter(employee=employee)
@@ -830,6 +893,7 @@ class LeaveRequestsAPI(DebugForce200Mixin, APIView):
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         payload = dict(request.data)
         payload["employee"] = request.user.employee_profile.id
+        payload["status"] = "pending"
         serializer = LeaveRequestSerializer(data=payload)
         serializer.is_valid(raise_exception=True)
         obj = serializer.save()
@@ -854,7 +918,9 @@ class LeaveRequestDetailAPI(DebugForce200Mixin, APIView):
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if _is_admin(request.user):
+        if can_manage_company(request.user) and not (
+            is_hr(request.user) and obj.employee.user_id == request.user.pk
+        ):
             requested_status = str(request.data.get("status", "")).lower()
 
             if requested_status not in ["approved", "rejected"]:
@@ -974,6 +1040,7 @@ class LeaveRequestDetailAPI(DebugForce200Mixin, APIView):
                         ]
                     )
 
+            request._request.employee_audit_changes = {"status": {"previous": "pending", "updated": obj.status}}
             return Response(
                 LeaveRequestSerializer(obj).data,
                 status=status.HTTP_200_OK,
@@ -1008,7 +1075,7 @@ class LeaveRequestDetailAPI(DebugForce200Mixin, APIView):
         obj = self.get_object(pk)
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        if _is_admin(request.user) or (
+        if can_manage_company(request.user) or (
             hasattr(request.user, "employee_profile")
             and obj.employee_id == request.user.employee_profile.id
         ):
@@ -1023,7 +1090,7 @@ class OvertimeRequestsAPI(DebugForce200Mixin, APIView):
         employee_param = request.query_params.get("employee")
         employee = _resolve_employee(employee_param)
 
-        if _is_admin(request.user):
+        if can_manage_company(request.user):
             qs = OvertimeRequest.objects.select_related(
                 "employee", "employee__user"
             ).all()
@@ -1052,6 +1119,7 @@ class OvertimeRequestsAPI(DebugForce200Mixin, APIView):
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         payload = dict(request.data)
         payload["employee"] = request.user.employee_profile.id
+        payload["status"] = "pending"
         serializer = OvertimeRequestSerializer(data=payload)
         serializer.is_valid(raise_exception=True)
         obj = serializer.save()
@@ -1076,7 +1144,9 @@ class OvertimeRequestDetailAPI(DebugForce200Mixin, APIView):
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if _is_admin(request.user):
+        if can_manage_company(request.user) and not (
+            is_hr(request.user) and obj.employee.user_id == request.user.pk
+        ):
             data = {}
             if "status" in request.data:
                 data["status"] = request.data.get("status")
@@ -1116,7 +1186,7 @@ class OvertimeRequestDetailAPI(DebugForce200Mixin, APIView):
         obj = self.get_object(pk)
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        if _is_admin(request.user) or (
+        if can_manage_company(request.user) or (
             hasattr(request.user, "employee_profile")
             and obj.employee_id == request.user.employee_profile.id
         ):
@@ -1131,35 +1201,21 @@ class EmployeeDocumentsAPI(DebugForce200Mixin, APIView):
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
-    def get_permissions(self):
-        if self.request.method == "GET" and settings.DEBUG:
-            return [AllowAny()]
-        return [IsAuthenticated()]
+    permission_classes = [IsAuthenticated]
+    disable_force_200 = True
 
     def get(self, request):
         employee_param = request.query_params.get("employee")
         employee = _resolve_employee(employee_param)
 
-        if _is_admin(request.user):
+        if can_manage_company(request.user):
             qs = EmployeeDocument.objects.select_related(
                 "employee", "employee__user"
             ).all()
             if employee:
                 qs = qs.filter(employee=employee)
         else:
-            if not getattr(request.user, "is_authenticated", False):
-                qs = EmployeeDocument.objects.select_related(
-                    "employee", "employee__user"
-                ).all()
-                if employee:
-                    qs = qs.filter(employee=employee)
-                return Response(
-                    EmployeeDocumentSerializer(
-                        qs, many=True, context={"request": request}
-                    ).data,
-                    status=status.HTTP_200_OK,
-                )
-            elif not hasattr(request.user, "employee_profile"):
+            if not hasattr(request.user, "employee_profile"):
                 return Response(
                     {"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN
                 )
@@ -1183,6 +1239,7 @@ class EmployeeDocumentsAPI(DebugForce200Mixin, APIView):
             return Response({"detail": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         payload = request.data.copy()
         payload["employee"] = request.user.employee_profile.id
+        payload["status"] = "pending"
         serializer = EmployeeDocumentSerializer(
             data=payload, context={"request": request}
         )
@@ -1199,10 +1256,8 @@ class EmployeeDocumentDetailAPI(DebugForce200Mixin, APIView):
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
-    def get_permissions(self):
-        if self.request.method == "GET" and settings.DEBUG:
-            return [AllowAny()]
-        return [IsAuthenticated()]
+    permission_classes = [IsAuthenticated]
+    disable_force_200 = True
 
     def get_object(self, pk):
         try:
@@ -1216,12 +1271,7 @@ class EmployeeDocumentDetailAPI(DebugForce200Mixin, APIView):
         obj = self.get_object(pk)
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        if not getattr(request.user, "is_authenticated", False) and settings.DEBUG:
-            return Response(
-                EmployeeDocumentSerializer(obj, context={"request": request}).data,
-                status=status.HTTP_200_OK,
-            )
-        if _is_admin(request.user) or (
+        if can_manage_company(request.user) or (
             hasattr(request.user, "employee_profile")
             and obj.employee_id == request.user.employee_profile.id
         ):
@@ -1235,7 +1285,9 @@ class EmployeeDocumentDetailAPI(DebugForce200Mixin, APIView):
         obj = self.get_object(pk)
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        if _is_admin(request.user):
+        if can_manage_company(request.user) and not (
+            is_hr(request.user) and obj.employee.user_id == request.user.pk
+        ):
             data = {}
             if "status" in request.data:
                 data["status"] = _normalize_document_status(request.data.get("status"))
@@ -1282,7 +1334,7 @@ class EmployeeDocumentDetailAPI(DebugForce200Mixin, APIView):
         obj = self.get_object(pk)
         if not obj:
             return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        if not _is_admin(request.user) and not (
+        if not can_manage_company(request.user) and not (
             hasattr(request.user, "employee_profile")
             and obj.employee_id == request.user.employee_profile.id
         ):
@@ -1291,9 +1343,9 @@ class EmployeeDocumentDetailAPI(DebugForce200Mixin, APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class EmployeeTicketsAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketsAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
@@ -1600,9 +1652,9 @@ class EmployeeTicketsAPI(DebugForce200Mixin, APIView):
         )
 
 
-class EmployeeTicketDetailAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketDetailAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
@@ -1831,9 +1883,9 @@ class EmployeeTicketDetailAPI(DebugForce200Mixin, APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class EmployeeTicketsStatsAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketsStatsAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
 
     def get_permissions(self):
@@ -1883,9 +1935,9 @@ class EmployeeTicketsStatsAPI(DebugForce200Mixin, APIView):
         )
 
 
-class EmployeeTicketReassignAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketReassignAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [JSONParser, FormParser, MultiPartParser]
     permission_classes = [IsAuthenticated]
@@ -1961,9 +2013,9 @@ class EmployeeTicketReassignAPI(DebugForce200Mixin, APIView):
         )
 
 
-class EmployeeTicketBulkAssignAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketBulkAssignAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [JSONParser, FormParser, MultiPartParser]
     permission_classes = [IsAuthenticated]
@@ -2045,9 +2097,9 @@ class EmployeeTicketBulkAssignAPI(DebugForce200Mixin, APIView):
         return Response({"updated": updated}, status=status.HTTP_200_OK)
 
 
-class EmployeeTicketCommentsAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketCommentsAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [JSONParser, FormParser, MultiPartParser]
 
@@ -2156,9 +2208,9 @@ class EmployeeTicketCommentsAPI(DebugForce200Mixin, APIView):
         )
 
 
-class EmployeeTicketCommentsFlatAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketCommentsFlatAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [JSONParser, FormParser, MultiPartParser]
 
@@ -2275,9 +2327,9 @@ class EmployeeTicketCommentsFlatAPI(DebugForce200Mixin, APIView):
         )
 
 
-class EmployeeTicketCommentDetailAPI(DebugForce200Mixin, APIView):
+class EmployeeTicketCommentDetailAPI(RestrictTicketAccess, DebugForce200Mixin, APIView):
     disable_force_200 = True
-    authentication_classes = [QuietJWTAuthentication, SessionAuthentication]
+    authentication_classes = [CookieJWTAuthentication, QuietJWTAuthentication, SessionAuthentication]
     renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
     parser_classes = [JSONParser, FormParser, MultiPartParser]
     permission_classes = [IsAuthenticated]
@@ -2397,12 +2449,12 @@ class EmployeeMeAPI(DebugForce200Mixin, APIView):
                 status=status.HTTP_200_OK,
             )
         if hasattr(request.user, "employee_profile"):
-            return Response(
-                EmployeeProfileSerializer(
-                    request.user.employee_profile, context={"request": request}
-                ).data,
-                status=status.HTTP_200_OK,
-            )
+            data = EmployeeProfileSerializer(
+                request.user.employee_profile, context={"request": request}
+            ).data
+            if request.query_params.get("client") != "diracpulse":
+                data["role"] = account_role(request.user)
+            return Response(data, status=status.HTTP_200_OK)
         project = (
             Project.objects.filter(project_manager=request.user)
             .order_by("-updated_at")

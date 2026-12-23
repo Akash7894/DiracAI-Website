@@ -32,13 +32,28 @@ from account.employee_serializers import PublicEmployeeSerializer
 class AdminTokenObtainPairSerializer(TokenObtainPairSerializer):
     """Issue the standard JWT pair only to active Django staff/admin accounts."""
 
+    @classmethod
+    def get_token(cls, user):
+        from uuid import uuid4
+
+        token = super().get_token(user)
+        token["audit_session"] = str(uuid4())
+        return token
+
     def validate(self, attrs):
+        from rest_framework_simplejwt.tokens import AccessToken
+
+        from .hr_access import is_administrator
+
         token_data = super().validate(attrs)
-        if not (self.user.is_staff or self.user.is_superuser):
+        if not is_administrator(self.user):
             raise AuthenticationFailed(
                 "No active account found with the given credentials",
                 code="no_active_account",
             )
+        request = self.context["request"]._request
+        request.employee_auth_event = ("login", self.user)
+        request.employee_audit_correlation = AccessToken(token_data["access"])["audit_session"]
         return token_data
 
 # ======================================================

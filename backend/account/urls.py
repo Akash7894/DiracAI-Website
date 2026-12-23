@@ -100,7 +100,14 @@ router.register(r"admin/blog-categories", BlogCategoryAdminViewSet, basename="ad
 router.register(r"admin/blog-comments", BlogCommentAdminViewSet, basename="admin-blog-comments")
 app_name = 'account'
 
+from .hr_views import DashboardRoleAPI, HRAssignmentAPI, ActivityInfoAPI
+
 urlpatterns = [
+    path('api/dashboard-role/', DashboardRoleAPI.as_view()),
+    path('api/admin/hr-assignment/<int:pk>/', HRAssignmentAPI.as_view()),
+    path('api/admin/activity/', ActivityInfoAPI.as_view()),
+    path('api/admin/activity/<int:pk>/', ActivityInfoAPI.as_view()),
+
     path('api/server-time/', ServerTimeAPI.as_view(), name='server-time'),
     path('api/attendance/office/', EmployeeAttendanceAPI.as_view(), {'resource': 'office'}, name='attendance-office'),
     path('api/attendance/punches/<int:punch_id>/selfie/', AttendanceSelfieAPI.as_view(), name='attendance-selfie'),

@@ -130,6 +130,7 @@ export interface ContactInquiry {
 
 // Employee Interface
 interface Employee {
+  assigned_hr?: boolean;
   id: string;
   login_id?: string;           // phone or email (legacy)
   email?: string;
@@ -2783,8 +2784,12 @@ function AdminDashboardContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  // Drive active tab from URL ?tab= param
-  const tabFromUrl = searchParams?.get("tab") ?? "employees";
+  const auth = useAuth("admin");
+  const hr = auth.companyRole === "hr";
+  const dashboard = `${auth.companyBase}/dashboard`;
+  const requestedTab = searchParams?.get("tab") ?? "employees";
+  const allowedHrTabs = ["employees", "employee-certificates", "leave-requests", "overtime-requests", "employee-docs"];
+  const tabFromUrl = hr && !allowedHrTabs.includes(requestedTab) ? "employees" : requestedTab;
   const [activeTab, setActiveTab] = useState(tabFromUrl);
   const [siteModifierOpen, setSiteModifierOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<"company" | "project">("company");
@@ -2798,7 +2803,7 @@ function AdminDashboardContent() {
   // Keep activeTab & category in sync with URL
   useEffect(() => {
     if (tabFromUrl === "tickets") {
-      router.replace("/admin1/dashboard/tickets");
+      router.replace(`${dashboard}/tickets`);
       return;
     }
     setActiveTab(tabFromUrl);
@@ -2807,27 +2812,19 @@ function AdminDashboardContent() {
     } else {
       setSelectedCategory("project");
     }
-  }, [tabFromUrl, companyTabValues, router]);
+  }, [tabFromUrl, companyTabValues, router, dashboard]);
 
   const handleTabChange = (tab: string) => {
     setActiveTab(tab);
-    router.replace(`/admin1/dashboard?tab=${tab}`, { scroll: false });
+    router.replace(`${dashboard}?tab=${tab}`, { scroll: false });
   };
-  const auth = useAuth("admin");
   const [user, setUser] = useState<{ username?: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [isAdminVerified, setIsAdminVerified] = useState(false);
+  const [companyLoadError, setCompanyLoadError] = useState("");
   const [blogCount, setBlogCount] = useState(0);
   const [blogDraftCount, setBlogDraftCount] = useState(0);
 
-  useEffect(() => {
-    if (auth.adminLoading || (auth as any).isLoggingOut) return;
-    const token = getAdminAccessToken();
-    if (!token) {
-      router.replace("/login?mode=admin");
-      return;
-    }
-  }, [auth.adminLoading, (auth as any).isLoggingOut, router]);
 
   useEffect(() => {
     const sync = () => {
@@ -2868,10 +2865,10 @@ function AdminDashboardContent() {
   }, []);
 
   useEffect(() => {
-    if (activeTab === "inquiries") {
+    if (!hr && activeTab === "inquiries") {
       fetchInquiries();
     }
-  }, [activeTab, fetchInquiries]);
+  }, [activeTab, fetchInquiries, hr]);
 
   // Team State
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(initialTeam);
@@ -3508,6 +3505,31 @@ function AdminDashboardContent() {
         setLoadingEmployees(true);
       }
 
+      if (hr) {
+        try {
+          const endpoints = ["employees/?nopaginate=true", "leave-requests/", "overtime-requests/", "employee-documents/"];
+          const results = await Promise.all(endpoints.map(async path => {
+            const response = await auth.authFetch(`/api/${path}`);
+            if (!response.ok) throw new Error("Could not load Company Management data.");
+            const data = await response.json();
+            return Array.isArray(data) ? data : (data.results || []);
+          }));
+          if (cancelled) return;
+          setEmployees(results[0]);
+          setLeaveRequests(results[1]);
+          setOvertimeRequests(results[2]);
+          setEmployeeDocuments(results[3]);
+          setUser({ username: "HR" });
+          setIsAdminVerified(true);
+          setLoading(false);
+        } catch (error) {
+          if (!cancelled) setCompanyLoadError(String(error));
+        } finally {
+          if (!cancelled) setLoadingEmployees(false);
+        }
+        return;
+      }
+
       // Auth is done loading; if no token, redirect and stop the spinner
       const token = getAdminAccessToken();
       if (!token) {
@@ -3979,6 +4001,7 @@ function AdminDashboardContent() {
       const formData = new FormData();
 
       Object.entries(updatedData).forEach(([key, value]) => {
+        if (hr && ["assigned_hr", "private_project", "current_project", "private_project_id", "current_project_id"].includes(key)) return;
         if (value === undefined || value === null) return;
 
         if (key === "image") {
@@ -4061,6 +4084,7 @@ function AdminDashboardContent() {
 
       const formData = new FormData();
       Object.entries(employeeData).forEach(([key, value]) => {
+        if (hr && ["assigned_hr", "private_project", "current_project", "private_project_id", "current_project_id"].includes(key)) return;
         if (value === undefined || value === null) return;
         if (key === "profile_pic" || key === "documents") {
           if (value instanceof File) {
@@ -4213,11 +4237,11 @@ function AdminDashboardContent() {
   };
 
   const handleEditEmployee = (employee: Employee) => {
-    router.push(`/admin1/dashboard/employees/${employee.id}?mode=edit`);
+    router.push(`${dashboard}/employees/${employee.id}?mode=edit`);
   };
 
   const handleViewEmployeeDetails = (employee: Employee) => {
-    router.push(`/admin1/dashboard/employees/${employee.id}`);
+    router.push(`${dashboard}/employees/${employee.id}`);
   };
 
   const resetEmployeePassword = async (employeeId: string, newPassword: string) => {
@@ -8824,6 +8848,7 @@ function AdminDashboardContent() {
   const activeEmployees = employees.filter((e) => e.status === 'active').length;
   const giServiceActive = gisServices.filter((s) => s.status === 'active').length;
 
+  if (companyLoadError) return <p className="p-24" role="alert">{companyLoadError}</p>;
   if (loading || !isAdminVerified) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -8880,18 +8905,17 @@ function AdminDashboardContent() {
                     </span>
                   </div>
                   <h1 className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight">
-                    Welcome, {user?.username || "Admin"} 👋
+                    {hr ? "HR Dashboard" : `Welcome, ${user?.username || "Admin"} 👋`}
                   </h1>
                   <p className="text-xs md:text-sm text-slate-500 mt-1 font-medium">
-                    Manage your employees, projects, IT services, and content efficiently.
+                    {hr ? "Company Management" : "Manage your employees, projects, IT services, and content efficiently."}
                   </p>
                 </div>
               </div>
             </div>
           </motion.div>
 
-          {/* 10 Stats Cards — Clickable with Active Ring Highlight */}
-          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-3 md:gap-4 mb-8">
+          {!hr && <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-3 md:gap-4 mb-8">
             {[
               { tab: "testimonials", label: "Testimonials", count: testimonials.length, sub: `${activeTestimonials} Active`, icon: MessageSquare, bg: "bg-teal-50 text-teal-600 border-teal-100" },
               { tab: "team", label: "Total Team", count: teamMembers.length, sub: `${activeTeam} Active`, icon: Users, bg: "bg-blue-50 text-blue-600 border-blue-100" },
@@ -8934,7 +8958,7 @@ function AdminDashboardContent() {
                 </motion.div>
               );
             })}
-          </div>
+          </div>}
 
           {/* Active Module Header */}
           <div className="bg-slate-900 text-white rounded-2xl p-4 md:p-5 shadow-lg border border-slate-800 mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -8956,7 +8980,7 @@ function AdminDashboardContent() {
           </div>
 
           {/* Site Modifier Panel */}
-          <SiteModifier open={siteModifierOpen} onClose={() => setSiteModifierOpen(false)} />
+          {!hr && <SiteModifier open={siteModifierOpen} onClose={() => setSiteModifierOpen(false)} />}
 
 
           <Tabs
@@ -9596,7 +9620,8 @@ function AdminDashboardContent() {
                                         </Badge>
                                       </td>
                                       <td className="px-3 py-2.5 whitespace-nowrap text-right">
-                                        <div className="flex justify-end gap-1">
+                                        <div className="flex items-center justify-end gap-1">
+                                          {employee.assigned_hr && <Badge variant="secondary">HR</Badge>}
                                           <Button
                                             onClick={() => handleViewEmployeeDetails(employee)}
                                             variant="ghost"

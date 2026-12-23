@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useContext, useMemo } from "react";
 import { useAuthContext } from "../context/AuthContext";
+import { CompanyAccess } from "@/context/CompanyAccess";
 import { API_URL } from "@/lib/config";
 import {
   getAdminAccessToken,
@@ -21,6 +22,7 @@ const refreshRequests = new Map();
 
 export default function useAuth(roleScope) {
   const ctx = useAuthContext();
+  const companyRole = useContext(CompanyAccess);
 
   // Resolve scope: explicit roleScope argument > current URL scope
   const resolveScope = useCallback(
@@ -28,12 +30,13 @@ export default function useAuth(roleScope) {
       if (overrideScope === "admin" || overrideScope === "employee") {
         return overrideScope;
       }
+      if (companyRole === "hr") return "employee";
       if (roleScope === "admin" || roleScope === "employee") {
         return roleScope;
       }
       return getPanelScope();
     },
-    [roleScope]
+    [roleScope, companyRole]
   );
 
   const getAdminToken = useCallback(() => {
@@ -122,7 +125,7 @@ export default function useAuth(roleScope) {
   // --------------------------------------------------------------------------
   const authFetch = useCallback(
     async (url, options = {}, fetchScopeOverride) => {
-      let scope = fetchScopeOverride;
+      let scope = companyRole === "hr" ? "employee" : fetchScopeOverride;
       if (!scope) {
         const resolved = resolveScope();
         if (resolved === "admin" || resolved === "employee") {
@@ -190,17 +193,19 @@ export default function useAuth(roleScope) {
 
       return res;
     },
-    [getToken, refreshAuthToken, resolveScope]
+    [getToken, refreshAuthToken, resolveScope, companyRole]
   );
 
   return useMemo(
     () => ({
       ...ctx,
+      companyRole,
+      companyBase: companyRole === "hr" ? "/hr" : "/admin1",
       getToken,
       getAdminToken,
       getEmployeeToken,
       authFetch,
     }),
-    [ctx, getToken, getAdminToken, getEmployeeToken, authFetch]
+    [ctx, companyRole, getToken, getAdminToken, getEmployeeToken, authFetch]
   );
 }

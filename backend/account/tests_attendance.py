@@ -453,6 +453,66 @@ class SharedAttendanceTests(TransactionTestCase):
                         self.assertIsNotNone(row['check_in']['latitude'])
                         self.assertIsNotNone(row['check_out']['latitude'])
 
+    @override_settings(ATTENDANCE_DAILY_CUTOFF_IST=time(18), ATTENDANCE_ALLOWED_MODES={}, ATTENDANCE_HOLIDAYS_IST=set())
+    def test_seven_day_punches_and_weekly_off_history(self):
+        monday = datetime.fromisoformat('2026-11-23T09:00:00+05:30')
+        User.objects.filter(pk=self.user.pk).update(date_joined=monday)
+        admin = User.objects.create_superuser(
+            'weekend-admin', 'weekend-admin@example.com', '9000001041', 'password',
+        )
+        hr = User.objects.create_user(username='weekend-hr', email='weekend-hr@example.com', phoneno=None)
+        EmployeeProfile.objects.create(user=hr, employee_id='WEEKENDHR', status='active', assigned_hr=True)
+        readers = [self.web, self.mobile]
+        for reviewer in (admin, hr):
+            client = APIClient()
+            client.force_authenticate(reviewer)
+            readers.append(client)
+
+        for offset in range(7):
+            day = monday + timedelta(days=offset)
+            modes = ('on_site', 'wfh', 'client_site') if offset >= 5 else ('on_site',)
+            for index, mode in enumerate(modes):
+                with self.subTest(day=day.date(), mode=mode):
+                    start = day + timedelta(hours=index * 2)
+                    end = start + timedelta(hours=1)
+                    check_in_client, check_out_client = (
+                        (self.web, self.mobile) if (offset + index) % 2 == 0 else (self.mobile, self.web)
+                    )
+                    with patch('account.attendance_views.timezone.now', return_value=start):
+                        response = self.punch(check_in_client, 'check-in', start, work_mode=mode)
+                        self.assertEqual(response.status_code, 201, response.data)
+                        self.assertEqual(response.data['record']['status'], 'checked_in')
+                        check_in_id = response.data['punch']['id']
+                    with patch('account.attendance_views.timezone.now', return_value=end):
+                        response = self.punch(check_out_client, 'check-out', end, check_in_id, work_mode=mode)
+                        self.assertEqual(response.status_code, 201, response.data)
+                        self.assertEqual(response.data['punch']['work_mode'], mode)
+                        self.assertEqual(response.data['record']['status'], 'present')
+
+        next_sunday = monday + timedelta(days=13, hours=10)
+        query = 'period=custom&start_date=2026-11-23&end_date=2026-12-06'
+        with patch('account.attendance_views.timezone.now', return_value=next_sunday):
+            for index, reader in enumerate(readers):
+                endpoint = '/api/attendance/history/' if index < 2 else f'/api/admin/attendance/employee/{self.employee.pk}/'
+                with self.subTest(reader=index):
+                    response = reader.get(f'{endpoint}?{query}')
+                    self.assertEqual(response.status_code, 200, response.data)
+                    payload = response.data['results']
+                    rows = {row['date']: row for row in payload['results']}
+                    for offset in range(7):
+                        row = rows[(monday + timedelta(days=offset)).date().isoformat()]
+                        self.assertEqual(row['status'], 'present')
+                        self.assertEqual(row['working_hours'], 3 if offset >= 5 else 1)
+                    for day in ('2026-12-05', '2026-12-06'):
+                        self.assertEqual(rows[day]['status'], 'weekly_off')
+                        self.assertEqual(rows[day]['working_hours'], 0)
+                    self.assertEqual(payload['summary']['working_hours'], 11)
+                    if index < 2:
+                        self.assertEqual(payload['summary']['weekly_off_days'], 2)
+                        self.assertEqual(payload['summary']['absent_days'], 5)
+                    else:
+                        self.assertEqual(payload['summary']['absent'], 5)
+
     def test_simultaneous_web_and_mobile_check_ins_are_serialized(self):
         if connection.vendor != 'postgresql':
             self.skipTest('Requires PostgreSQL row-level locking.')

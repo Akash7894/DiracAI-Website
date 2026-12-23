@@ -33,6 +33,7 @@ from account.employee_serializers import (
 from account.models import Project
 from account.pagination import DefaultPageNumberPagination, wants_pagination
 from account.permissions import CanAccessPrivateProject
+from account.hr_access import RestrictTicketAccess, is_hr
 
 
 def _is_admin(user):
@@ -84,7 +85,7 @@ def _can_read_project(user, project):
 
 
 def _can_write_project(user, project):
-    if not user or not getattr(user, "is_authenticated", False):
+    if is_hr(user) or not user or not getattr(user, "is_authenticated", False):
         return False
     if _is_admin(user):
         return True
@@ -1242,7 +1243,7 @@ class PrivateProjectPlanAssignmentAPI(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class ProjectTicketsAPI(APIView):
+class ProjectTicketsAPI(RestrictTicketAccess, APIView):
     """
     GET /api/private-projects/<pk>/tickets/
 

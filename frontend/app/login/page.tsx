@@ -194,6 +194,13 @@ const handleAdminSubmit = async (e: React.FormEvent) => {
           return;
         }
 
+        if (data.role === "admin") {
+          setAdminTokens(access, refresh);
+          await auth.adminLogin(access, refresh);
+          router.push("/admin1/dashboard");
+          return;
+        }
+
         setEmployeeTokens(access, refresh);
 
         if (auth.employeeLogin) {
@@ -202,7 +209,7 @@ const handleAdminSubmit = async (e: React.FormEvent) => {
           await auth.login(access, { role: "employee", refresh });
         }
 
-        router.push("/employee/dashboard");
+        router.push(data.role === "hr" ? "/hr/dashboard" : "/employee/dashboard");
       } else {
         const msg =
           data?.detail ||

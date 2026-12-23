@@ -243,6 +243,7 @@ const EmployeeModal = ({
   isEdit?: boolean;
   fullPage?: boolean;
 }) => {
+  const { companyRole } = useAuth("admin");
   const [localEmployee, setLocalEmployee] = useState<Partial<EmployeeForm>>(() => ({
     login_id: "",
     email: "",
@@ -456,8 +457,7 @@ const EmployeeModal = ({
               </div>
             </div>
 
-            {/* password input for admin to set/override */}
-            <div>
+            {(companyRole !== "hr" || !isEdit) && <div>
               <Label className="text-sm font-medium">Password</Label>
               <div className="relative mt-1">
                 <Input
@@ -479,7 +479,7 @@ const EmployeeModal = ({
               <p className="text-xs text-gray-500 mt-1">
                 Leave blank to keep unchanged when editing
               </p>
-            </div>
+            </div>}
             <div>
               <Label className="text-sm font-medium">Location</Label>
               <Input
@@ -996,13 +996,13 @@ const EmployeeDetailsModal = ({
 
         <div className="p-6">
           <Tabs value={tab} onValueChange={(v) => setTab(v as any)} className="w-full">
-            <TabsList className="grid w-full grid-cols-7 bg-gray-100 p-1 rounded-lg">
+            <TabsList className={`grid w-full ${auth.companyRole === "hr" ? "grid-cols-5" : "grid-cols-7"} bg-gray-100 p-1 rounded-lg`}>
               <TabsTrigger value="profile">Profile</TabsTrigger>
               <TabsTrigger value="leaves">Leaves</TabsTrigger>
               <TabsTrigger value="overtime">Overtime</TabsTrigger>
               <TabsTrigger value="documents">Documents</TabsTrigger>
-              <TabsTrigger value="project">Project</TabsTrigger>
-              <TabsTrigger value="security">Security</TabsTrigger>
+              {auth.companyRole !== "hr" && <TabsTrigger value="project">Project</TabsTrigger>}
+              {auth.companyRole !== "hr" && <TabsTrigger value="security">Security</TabsTrigger>}
               <TabsTrigger value="daily-reports">Daily Reports</TabsTrigger>
             </TabsList>
 

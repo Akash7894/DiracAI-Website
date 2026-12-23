@@ -142,8 +142,9 @@ def rotate_session(value, key):
 def revoke_session(value, key):
     session_id, jti, _ = _read_refresh(value, key)
     session = DiracPulseSession.objects.select_for_update().filter(pk=session_id).first()
-    if session and jti in (session.current_jti, session.previous_jti):
+    if session and not session.revoked_at and jti in (session.current_jti, session.previous_jti):
         _revoke(session)
+        return session
 
 
 def _revoke(session):

@@ -488,6 +488,7 @@ function TicketDetailPageContent() {
     searchParams?.get("route");
 
   const backHref = useMemo(() => {
+    if (auth.companyRole === "hr") return "/hr/dashboard/tickets";
     if (fromRoute && fromRoute.startsWith("/") && !fromRoute.startsWith("//")) {
       return fromRoute;
     }
@@ -495,7 +496,7 @@ function TicketDetailPageContent() {
       return `/admin1/private-projects/${encodeURIComponent(projectId)}/view`;
     }
     return "/admin1/dashboard/tickets";
-  }, [fromRoute, projectId]);
+  }, [fromRoute, projectId, auth.companyRole]);
 
   const isFromProject = Boolean(fromRoute || projectId);
 

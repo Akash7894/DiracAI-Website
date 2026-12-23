@@ -87,6 +87,9 @@ class UserCheckFromUserNameView(APIView):
 
 class ChangeUserTypeView(APIView):
       def put(self, request, usertypeId):
+          from account.hr_access import is_hr
+          if is_hr(request.user):
+              return Response({"detail": "Forbidden"}, status=403)
           userObject = request.user;
           #print ('userObject: ', userObject.usertype);
           userTypeObject=UserType.objects.get(name="Teacher");
@@ -415,6 +418,9 @@ class BlacklistTokenUpdateView(APIView):
             refresh_token = request.data["refresh_token"]
             token = RefreshToken(refresh_token)
             token.blacklist()
+            actor = User.objects.filter(pk=token.get("user_id")).first()
+            request._request.employee_auth_event = ("logout", actor)
+            request._request.employee_audit_correlation = token.get("audit_session") or token.get("diracpulse_session")
             return Response(status=status.HTTP_205_RESET_CONTENT)
         except Exception as e:
             return Response(status=status.HTTP_400_BAD_REQUEST)

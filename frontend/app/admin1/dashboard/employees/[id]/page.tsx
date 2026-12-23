@@ -13,6 +13,7 @@ import {
 
 import { API_URL } from "@/lib/config";
 import { resolveMediaUrl } from "@/lib/media";
+import HRAssignment from "@/components/admin/HRAssignment";
 import useAuth from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import AttendancePanel from "@/components/employee/AttendancePanel";
@@ -27,6 +28,7 @@ function EmployeeDetailsContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const auth = useAuth("admin");
+  const dashboard = `${auth.companyBase}/dashboard`;
 
   const employeeId = String(params?.id || "");
   const isEditMode = searchParams.get("mode") === "edit";
@@ -44,12 +46,12 @@ function EmployeeDetailsContent() {
   ===================================================== */
 
   const goBack = useCallback(() => {
-    router.push("/admin1/dashboard");
-  }, [router]);
+    router.push(dashboard);
+  }, [router, dashboard]);
 
   const goToViewMode = useCallback(() => {
-    router.push(`/admin1/dashboard/employees/${employeeId}`);
-  }, [router, employeeId]);
+    router.push(`${dashboard}/employees/${employeeId}`);
+  }, [router, employeeId, dashboard]);
 
   /* =====================================================
      Fetch Project
@@ -166,6 +168,7 @@ function EmployeeDetailsContent() {
 
         Object.entries(updatedData || {}).forEach(
           ([key, value]) => {
+            if (key === "assigned_hr" || (auth.companyRole === "hr" && ["private_project", "current_project", "private_project_id", "current_project_id"].includes(key))) return;
             if (value === undefined || value === null) {
               return;
             }
@@ -244,7 +247,7 @@ function EmployeeDetailsContent() {
            * back to View mode after successful update.
            */
           router.push(
-            `/admin1/dashboard/employees/${employee.id}`
+            `${dashboard}/employees/${employee.id}`
           );
         } else {
           console.error(
@@ -325,7 +328,7 @@ function EmployeeDetailsContent() {
             }
           ),
 
-          auth.authFetch(
+          auth.companyRole === "hr" ? Promise.resolve(null) : auth.authFetch(
             `${API_URL}/api/private-projects/`,
             {
               method: "GET",
@@ -392,7 +395,7 @@ function EmployeeDetailsContent() {
           );
         }
 
-        if (projectsRes.ok) {
+        if (projectsRes?.ok) {
           const data =
             await projectsRes.json();
 
@@ -906,16 +909,26 @@ function EmployeeDetailsContent() {
 
               </div>
 
-              <div className="hidden rounded-xl border border-slate-200 bg-slate-50 px-5 py-2.5 text-right sm:block">
+              <div className="flex min-w-0 items-center justify-between gap-3 sm:justify-end">
+                <HRAssignment
+                  id={employeeId}
+                  refreshEmployee={async () => {
+                    const response = await auth.authFetch(`/api/employees/${employeeId}/`, { cache: "no-store" });
+                    if (!response.ok) throw new Error("Could not refresh employee data.");
+                    setEmployee(await response.json());
+                  }}
+                />
+                <div className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-5 py-2.5 text-right">
 
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Employee ID
-                </p>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Employee ID
+                  </p>
 
-                <p className="mt-0.5 font-mono text-sm font-semibold text-slate-800">
-                  {employeeCode}
-                </p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-800">
+                    {employeeCode}
+                  </p>
 
+                </div>
               </div>
 
             </div>
@@ -942,7 +955,7 @@ function EmployeeDetailsContent() {
             variant="outline"
             onClick={() =>
               router.push(
-                `/admin1/dashboard/employees/${employeeId}?mode=edit`
+                `${dashboard}/employees/${employeeId}?mode=edit`
               )
             }
             className="gap-2"

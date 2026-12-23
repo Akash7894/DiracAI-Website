@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { History, Loader2, MapPin, Search } from "lucide-react";
+import { ChevronDown, History, Loader2, MapPin, Search } from "lucide-react";
 import useAuth from "@/hooks/useAuth";
 import AdminSidebar from "@/components/admin/AdminSidebar";
 import { AttendanceSelfies } from "@/components/attendance/AttendanceSelfies";
@@ -226,7 +226,7 @@ export default function AdminAttendancePage() {
               </dl>
             </div>
           </details>
-          <section aria-labelledby="admin-attendance-records" className="min-w-0 space-y-2.5">
+          <section aria-labelledby="admin-attendance-records" className="min-w-0 space-y-2">
             <h2 id="admin-attendance-records" className="flex items-center gap-2 text-lg font-bold text-slate-900">
               <History aria-hidden="true" className="size-5 text-[#205090]" /> Attendance Records
             </h2>
@@ -238,7 +238,7 @@ export default function AdminAttendancePage() {
             {!rows.length && !loading && !error && <p className="rounded-xl border border-slate-200 p-4 text-center text-sm text-[#58687d]">
               No attendance records match these filters.
             </p>}
-            {rows.length > 0 && <ul className="grid grid-cols-1 gap-2.5" aria-busy={loading}>
+            {rows.length > 0 && <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white" aria-busy={loading}>
               {rows.map(row => {
                 const mode = row.check_in?.work_mode ?? row.check_out?.work_mode;
                 const modeBadge = mode ? workModes[mode] : undefined;
@@ -250,43 +250,51 @@ export default function AdminAttendancePage() {
                   { label: "Working Hours", value: row.check_in
                     ? formatWorkingHours(row.working_hours) : "—" },
                 ];
-                return <li key={`${row.employee?.id ?? employeeId}-${row.date}`}
-                  className="min-w-0 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <time dateTime={row.date} className="text-sm font-bold text-slate-900">
-                      {formatAttendanceDate(Date.parse(`${row.date}T00:00:00Z`))}
-                    </time>
-                    <div className="flex flex-wrap gap-1">
-                      <span className={`${badgeStyles} ${modeBadge?.color ?? "bg-slate-100 text-[#58687d]"}`}>
-                        {modeBadge?.label ?? "Work mode —"}
+                return <li key={`${row.employee?.id ?? employeeId}-${row.date}`} className="min-w-0">
+                  <details className="group">
+                    <summary className="grid min-h-11 cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#205090] md:grid-cols-[8rem_minmax(0,1fr)_auto_auto] md:gap-x-3 [&::-webkit-details-marker]:hidden">
+                      <time dateTime={row.date} className="col-start-2 row-start-1 text-sm font-bold text-slate-900 md:col-start-1">
+                        {formatAttendanceDate(Date.parse(`${row.date}T00:00:00Z`))}
+                      </time>
+                      <span className="col-start-1 row-start-1 min-w-0 md:col-start-2">
+                        <span className="block break-words text-sm font-bold text-slate-900">{row.employee?.name || "—"}</span>
+                        <span className="block break-words text-[13px] leading-[18px] text-[#58687d]">Employee ID {employeeId || "—"}</span>
                       </span>
-                      <span className={`${badgeStyles} ${missing ? "bg-orange-100 text-orange-900" : "bg-[#edf3fa] text-[#205090]"}`}>{adminStatusLabels[row.status] ?? attendanceStatus(row)}</span>
-                      {row.late_arrival && <span className={`${badgeStyles} bg-amber-100 text-amber-900`}>Late Arrival</span>}
+                      <span className="col-span-2 col-start-1 row-start-2 flex flex-wrap gap-1 md:col-span-1 md:col-start-3 md:row-start-1 md:justify-end">
+                        <span className={`${badgeStyles} ${modeBadge?.color ?? "bg-slate-100 text-[#58687d]"}`}>
+                          {modeBadge?.label ?? "Work mode —"}
+                        </span>
+                        <span className={`${badgeStyles} ${missing ? "bg-orange-100 text-orange-900" : "bg-[#edf3fa] text-[#205090]"}`}>{adminStatusLabels[row.status] ?? attendanceStatus(row)}</span>
+                      </span>
+                      <ChevronDown aria-hidden="true" className="col-start-3 row-start-1 size-4 text-[#205090] group-open:rotate-180 md:col-start-4" />
+                    </summary>
+                    <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+                      {(row.employee?.department || row.employee?.designation || row.late_arrival) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {(row.employee?.department || row.employee?.designation) && <p className="min-w-0 break-words text-[13px] leading-[18px] text-[#58687d]">
+                            {[row.employee.department, row.employee.designation].filter(Boolean).join(" · ")}
+                          </p>}
+                          {row.late_arrival && <span className={`${badgeStyles} bg-amber-100 text-amber-900`}>Late Arrival</span>}
+                        </div>
+                      )}
+                      <dl className="grid grid-cols-3 gap-2">
+                        {metrics.map(({ label, value }) => <div key={label} className="space-y-0.5">
+                          <dt className="text-[13px] leading-[18px] text-[#58687d]">{label}</dt>
+                          <dd className="text-[13px] font-semibold tabular-nums text-slate-900">{value}</dd>
+                        </div>)}
+                      </dl>
+                      <AttendanceSelfies fetcher={authFetch} row={row} showWorkingHours>
+                        <div className="grid gap-1.5 border-t border-slate-200 pt-2 sm:grid-cols-2">
+                          <RecordedLocation label="Check In location" punch={missing?.check_in ?? row.check_in} />
+                          <RecordedLocation label="Check Out location" punch={missing ? null : row.check_out} />
+                        </div>
+                      </AttendanceSelfies>
+                      {row.sessions?.filter(session => session.status === "missing_checkout").map(session => (
+                        <CheckoutCorrection key={session.id} fetcher={authFetch} session={session} day={row.date}
+                          onSaved={() => { setCorrectionSaved(true); setRevision(value => value + 1); }} />
+                      ))}
                     </div>
-                  </div>
-                  <div className="space-y-0.5">
-                    <p className="break-words text-sm font-bold text-slate-900">{row.employee?.name || "—"}</p>
-                    <p className="break-words text-[13px] leading-[18px] text-[#58687d]">Employee ID {employeeId || "—"}</p>
-                    {(row.employee?.department || row.employee?.designation) && <p className="break-words text-[13px] leading-[18px] text-[#58687d]">
-                      {[row.employee.department, row.employee.designation].filter(Boolean).join(" · ")}
-                    </p>}
-                  </div>
-                  <dl className="grid grid-cols-3 gap-2">
-                    {metrics.map(({ label, value }) => <div key={label} className="space-y-0.5">
-                      <dt className="text-[13px] leading-[18px] text-[#58687d]">{label}</dt>
-                      <dd className="text-[13px] font-semibold tabular-nums text-slate-900">{value}</dd>
-                    </div>)}
-                  </dl>
-                  <AttendanceSelfies fetcher={authFetch} row={row} showWorkingHours>
-                    <div className="grid gap-1.5 border-t border-slate-200 pt-2 sm:grid-cols-2">
-                      <RecordedLocation label="Check In location" punch={missing?.check_in ?? row.check_in} />
-                      <RecordedLocation label="Check Out location" punch={missing ? null : row.check_out} />
-                    </div>
-                  </AttendanceSelfies>
-                  {row.sessions?.filter(session => session.status === "missing_checkout").map(session => (
-                    <CheckoutCorrection key={session.id} fetcher={authFetch} session={session} day={row.date}
-                      onSaved={() => { setCorrectionSaved(true); setRevision(value => value + 1); }} />
-                  ))}
+                  </details>
                 </li>;
               })}
             </ul>}

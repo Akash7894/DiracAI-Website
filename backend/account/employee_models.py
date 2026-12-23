@@ -1,5 +1,7 @@
 import uuid
 from django.db import models, router, transaction
+from django.db.models.signals import post_save
+from django.dispatch import receiver
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
@@ -32,6 +34,7 @@ class EmployeeProfile(models.Model):
     employment_type = models.CharField(max_length=30, choices=EMPLOYMENT_TYPE_CHOICES, blank=True)
     location = models.CharField(max_length=200, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='inactive')
+    assigned_hr = models.BooleanField(default=False, editable=False)
     private_project = models.ForeignKey('account.Project', on_delete=models.SET_NULL, null=True, blank=True, related_name='employees')
     linkedin_url = models.URLField(max_length=500, blank=True, null=True)
 
@@ -40,7 +43,7 @@ class EmployeeProfile(models.Model):
 
     def save(self, *args, **kwargs):
         fields = kwargs.get('update_fields')
-        if self._state.adding or (fields is not None and 'phone' not in fields):
+        if self._state.adding:
             return super().save(*args, **kwargs)
 
         from account.diracpulse_sessions import phone_fingerprint, revoke_employee_sessions
@@ -48,8 +51,15 @@ class EmployeeProfile(models.Model):
         using = kwargs.get('using') or router.db_for_write(type(self), instance=self)
         with transaction.atomic(using=using):
             previous = type(self).objects.using(using).select_for_update().filter(pk=self.pk).first()
+            if previous and (fields is None or 'assigned_hr' not in fields):
+                # A profile edit may have loaded the row before an administrator assigned HR.
+                self.assigned_hr = previous.assigned_hr
+            if (fields is None or 'status' in fields) and self.status != 'active':
+                self.assigned_hr = False
+                if fields is not None:
+                    kwargs['update_fields'] = set(fields) | {'assigned_hr'}
             result = super().save(*args, **kwargs)
-            if previous and phone_fingerprint(previous.phone) != phone_fingerprint(self.phone):
+            if previous and (fields is None or 'phone' in fields) and phone_fingerprint(previous.phone) != phone_fingerprint(self.phone):
                 revoke_employee_sessions(self.pk, using=using)
             return result
 
@@ -64,6 +74,10 @@ class EmployeeProfile(models.Model):
         ordering = ['-created_at']
         verbose_name = 'Employee Profile'
         verbose_name_plural = 'Employee Profiles'
+        constraints = [
+            models.UniqueConstraint(fields=['assigned_hr'], condition=models.Q(assigned_hr=True), name='account_single_hr'),
+            models.CheckConstraint(check=models.Q(assigned_hr=False) | models.Q(status='active'), name='account_hr_employee_active'),
+        ]
 
 
 class DiracPulseSession(models.Model):
@@ -75,6 +89,16 @@ class DiracPulseSession(models.Model):
     previous_jti = models.CharField(max_length=255, blank=True, editable=False)
     expires_at = models.DateTimeField(db_index=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
+    expiration_audited_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["expires_at"],
+                condition=models.Q(revoked_at__isnull=True, expiration_audited_at__isnull=True),
+                name="account_unlogged_expiry",
+            ),
+        ]
 
 
 class DiracPulseOTPChallenge(models.Model):
@@ -615,3 +639,39 @@ class DailyReport(models.Model):
                 pass
         super().delete(*args, **kwargs)
 
+
+class EmployeeActivity(models.Model):
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    employee = models.ForeignKey(EmployeeProfile, null=True, on_delete=models.SET_NULL)
+    employee_id_snapshot = models.CharField(max_length=50, blank=True)
+    employee_name = models.CharField(max_length=100, blank=True)
+    role = models.CharField(max_length=16)
+    module = models.CharField(max_length=40)
+    activity_type = models.CharField(max_length=48)
+    description = models.CharField(max_length=160)
+    entity_id = models.CharField(max_length=64, blank=True)
+    changes = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    ip_address = models.GenericIPAddressField(null=True)
+    device = models.CharField(max_length=256, blank=True)
+    session_correlation = models.CharField(max_length=64, blank=True)
+    activity_status = models.CharField(max_length=16)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        indexes = [
+            models.Index(fields=['-created_at', '-id']),
+            models.Index(fields=['role', '-created_at']),
+            models.Index(fields=['module', '-created_at']),
+            models.Index(fields=['activity_type', '-created_at']),
+            models.Index(fields=['activity_status', '-created_at']),
+        ]
+
+@receiver(post_save, sender=User)
+def release_hr_for_ineligible_account(sender, instance, using, update_fields=None, **kwargs):
+    if kwargs.get("raw") or kwargs.get("created") or (update_fields is not None and not set(update_fields).intersection(
+        {"is_active", "is_admin", "is_staff", "is_superuser"}
+    )):
+        return
+    if not instance.is_active or instance.is_admin or instance.is_staff or instance.is_superuser:
+        EmployeeProfile.objects.using(using).filter(user=instance, assigned_hr=True).update(assigned_hr=False)

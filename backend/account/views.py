@@ -103,7 +103,10 @@ from .serializers import PublicBlogSerializer
 from rest_framework.permissions import AllowAny
 from rest_framework import viewsets
 
-class TeamMemberViewSet(viewsets.ModelViewSet):
+from .hr_access import AdministratorContentWrites
+
+
+class TeamMemberViewSet(AdministratorContentWrites, viewsets.ModelViewSet):
     queryset = TeamMember.objects.all()
     serializer_class = TeamMemberSerializer
     parser_classes = [parsers.MultiPartParser, parsers.FormParser]

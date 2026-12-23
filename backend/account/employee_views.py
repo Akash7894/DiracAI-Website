@@ -99,7 +99,10 @@ class EmployeeSessionView(APIView):
                 raise TokenError('Invalid DiracPulse session.')
             if not self.logout:
                 return _diracpulse_response(request, rotate_session(refresh, key), self.web)
-            revoke_session(refresh, key)
+            session = revoke_session(refresh, key)
+            if session:
+                request._request.employee_auth_event = ("logout", session.employee.user)
+                request._request.employee_audit_correlation = str(session.pk)
         except TokenError:
             if not self.logout:
                 return Response({'code': 'session_invalid', 'detail': 'Sign in again.'}, status=401, headers=headers)
@@ -117,9 +120,11 @@ class EmployeeLoginView(APIView):
     def post(self, request):
         if request.query_params.get('client') in ('diracpulse-web', 'diracpulse-native'):
             return Response({'code': 'mobile_sign_in_unavailable'}, status=403, headers={'Cache-Control': 'no-store'})
+        request._request.employee_auth_event = ("login", None)
         serializer = EmployeeLoginSerializer(data=request.data)
 
         if not serializer.is_valid():
+            request._request.employee_auth_event = ("login", getattr(serializer, "audit_actor", None))
             for field_errors in serializer.errors.values():
                 for err in (field_errors if isinstance(field_errors, list) else [field_errors]):
                     code = getattr(err, "code", None)
@@ -146,8 +151,16 @@ class EmployeeLoginView(APIView):
 
 
 def _employee_password_response(request, user, *, message='Login successful'):
+    from uuid import uuid4
+
+    from .hr_access import account_role
+
+    request._request.employee_auth_event = ("login", user)
     # Generate tokens
-    token_serializer = EmployeeTokenSerializer({'user': user})
+    request._request.employee_audit_correlation = str(uuid4())
+    token_serializer = EmployeeTokenSerializer({
+        "user": user, "audit_session": request._request.employee_audit_correlation,
+    })
 
     response_data = {
         'success': True,
@@ -155,6 +168,7 @@ def _employee_password_response(request, user, *, message='Login successful'):
         'access': None,
         'refresh': None,
         'employee': None,
+        'role': account_role(user),
     }
 
     response_data.update(token_serializer.data)

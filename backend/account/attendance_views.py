@@ -22,6 +22,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from account.authentication import CookieJWTAuthentication, DiracPulseJWTAuthentication
+from .activity import record_activity
+from .hr_access import can_manage_company
 
 from account.employee_models import AttendanceCheckoutCorrection, AttendancePunch, EmployeeProfile, LeaveRequest, OfficeLocation
 from account.pagination import DefaultPageNumberPagination
@@ -114,7 +116,7 @@ class AttendanceSelfieAPI(APIView):
         punches = AttendancePunch.objects.filter(pk=punch_id, selfie__isnull=False)
         if _diracpulse(request):
             punches = punches.filter(employee__user=request.user, employee__status='active')
-        elif not _admin(request.user):
+        elif not can_manage_company(request.user):
             punches = punches.filter(employee__user=request.user)
         selfie = punches.values_list('selfie', flat=True).first()
         if selfie is None:
@@ -123,12 +125,6 @@ class AttendanceSelfieAPI(APIView):
         response['Cache-Control'] = 'private, no-store'
         response['X-Content-Type-Options'] = 'nosniff'
         return response
-
-
-def _admin(user):
-    return bool(user and user.is_authenticated and (
-        user.is_staff or user.is_superuser or getattr(user, 'is_admin', False)
-    ))
 
 
 def _employee(user):
@@ -280,8 +276,7 @@ def _summary(employee, start, end, *, now=None, include_audit=False):
     day = start
     today = _attendance_day(now)
     while day <= min(end, today):
-        if day.weekday() < 5 or by_day.get(day):
-            rows.append(_workday_record(employee, day, by_day.get(day, []), approved_leave_days, now=now, include_audit=include_audit))
+        rows.append(_workday_record(employee, day, by_day.get(day, []), approved_leave_days, now=now, include_audit=include_audit))
         day += timedelta(days=1)
     totals = {
         'working_days': sum(r['status'] in ('present', 'missing_checkout', 'checked_in') for r in rows),
@@ -470,6 +465,8 @@ class EmployeeAttendanceAPI(APIView):
                 work_mode=work_mode, selfie=selfie, distance_from_office=None,
                 submission_digest=submission_digest, checkout_deadline=deadline if kind == 'in' else None,
             )
+            event = "attendance_check_in" if punch.punch_type == "in" else "attendance_check_out"
+            record_activity(request, "attendance", event, entity_id=punch.pk)
             return _punch_response(employee, punch, mobile)
 
 
@@ -486,7 +483,7 @@ class AdminAttendanceAPI(APIView):
     summary_only = False
 
     def get(self, request, employee_id=None, summary_only=False):
-        if not _admin(request.user):
+        if not can_manage_company(request.user):
             return Response({'detail': 'Administrator access required.'}, status=403)
         start, end, error = _range(request.query_params)
         if error:
@@ -523,9 +520,11 @@ class AdminAttendanceAPI(APIView):
             joined_on = _attendance_day(profile.user.date_joined)
             for row in rows:
                 day = date.fromisoformat(row['date'])
+                if row['status'] in ('absent', 'weekly_off') and (
+                    profile.status != 'active' or not profile.user.is_active or day < joined_on
+                ):
+                    continue
                 if row['status'] == 'absent':
-                    if profile.status != 'active' or not profile.user.is_active or day < joined_on:
-                        continue
                     if day in settings.ATTENDANCE_HOLIDAYS_IST:
                         row['status'] = 'holiday'
                     elif now < _checkout_deadline(day, settings.ATTENDANCE_DAILY_CUTOFF_IST):
@@ -568,7 +567,7 @@ class AdminAttendanceCorrectionAPI(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, check_in_id):
-        if not _admin(request.user) or _diracpulse(request):
+        if not can_manage_company(request.user) or _diracpulse(request):
             return Response({'detail': 'Administrator access required.'}, status=403)
         data = request.data
         reason = data.get('reason') if isinstance(data, Mapping) else None

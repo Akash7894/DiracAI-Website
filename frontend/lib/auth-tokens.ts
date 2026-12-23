@@ -110,7 +110,7 @@ export function getPanelScope(explicitScope?: string): AuthScope {
   if (path.startsWith("/admin") || path.startsWith("/admin1") || path.startsWith("/admin2")) {
     return "admin";
   }
-  if (path.startsWith("/employee")) {
+  if (path.startsWith("/employee") || path.startsWith("/hr/")) {
     return "employee";
   }
   return "unknown";

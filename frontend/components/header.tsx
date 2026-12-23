@@ -120,7 +120,46 @@ function HeaderInner() {
   const [pathname, setPathname] = useState(() =>
     typeof window !== "undefined" ? window.location.pathname : ""
   );
-  const { user, loading, logout } = useAuth();
+  const { user, loading, logout, authFetch } = useAuth();
+  const isEmployee = Boolean((user as { employee_id?: string } | null)?.employee_id);
+  const authMenuOpen = profileMenuOpen || mobileMenuOpen;
+  const [hasHRAccess, setHasHRAccess] = useState(false);
+  const dashboardLinks = [
+    { label: "Dashboard", href: isEmployee ? "/employee/dashboard" : "/admin1/dashboard" },
+    ...(isEmployee && hasHRAccess ? [{ label: "HR Dashboard", href: "/hr/dashboard" }] : []),
+  ];
+
+  useEffect(() => {
+    setHasHRAccess(false);
+    if (!isEmployee || !authMenuOpen) return;
+    const controller = new AbortController();
+    let requestId = 0;
+
+    async function verifyRole() {
+      const id = ++requestId;
+      try {
+        const response = await authFetch("/api/dashboard-role/", {
+          cache: "no-store",
+          signal: controller.signal,
+        }, "employee");
+        const role = response.ok ? (await response.json()).role : null;
+        if (!controller.signal.aborted && requestId === id) setHasHRAccess(role === "hr");
+      } catch {
+        if (!controller.signal.aborted && requestId === id) setHasHRAccess(false);
+      }
+    }
+
+    void verifyRole();
+    const timer = window.setInterval(verifyRole, 15000);
+    window.addEventListener("focus", verifyRole);
+    window.addEventListener("authChanged", verifyRole);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", verifyRole);
+      window.removeEventListener("authChanged", verifyRole);
+    };
+  }, [authFetch, authMenuOpen, isEmployee, user]);
   const mounted = true;
 
   useEffect(() => {
@@ -1296,20 +1335,16 @@ function HeaderInner() {
               </button>
               {profileMenuOpen && (
                 <div className="absolute right-0 mt-2 w-44 rounded-xl shadow-lg z-40 overflow-hidden bg-popover border border-border/30">
-                  <button
-                    className="w-full text-left px-4 py-3 hover:bg-muted/10"
-                    onClick={() => {
-                      // Route employees to their own dashboard, admins to admin dashboard
-                      const isEmployee = !!(user as any)?.employee_id;
-                      window.location.href = isEmployee ? "/employee/dashboard" : "/admin1/dashboard";
-                    }}
-                  >
-                    Dashboard
-                  </button>
+                  {dashboardLinks.map(({ label, href }) => (
+                    <Link key={href} href={href} onClick={() => setProfileMenuOpen(false)}
+                      className="block w-full text-left px-4 py-3 hover:bg-muted/10">
+                      {label}
+                    </Link>
+                  ))}
                   <button
                     className="w-full text-left px-4 py-3 border-t hover:bg-muted/10"
                     onClick={async () => {
-                      await logout();
+                      await logout(isEmployee ? "employee" : undefined);
                       setProfileMenuOpen(false);
                     }}
                   >
@@ -1811,27 +1846,30 @@ function HeaderInner() {
 
                   {user ? (
                     <>
-                      <Link
-                        href={(user as any)?.employee_id ? "/employee/dashboard" : "/admin1/dashboard"}
-                        onClick={() => setMobileMenuOpen(false)}
-                      >
-                        <Button
-                          className={`w-full rounded-xl py-3 font-medium transition-all duration-300 ${!isScrolled && isHomePage
-                            ? "bg-white text-blue-600 hover:bg-white/90"
-                            : "bg-primary text-primary-foreground hover:bg-primary/90"
-                            }`}
+                      {dashboardLinks.map(({ label, href }) => (
+                        <Link
+                          key={href}
+                          href={href}
+                          onClick={() => setMobileMenuOpen(false)}
                         >
-                          Dashboard
-                          <ChevronRight className="ml-2 size-4" />
-                        </Button>
-                      </Link>
+                          <Button
+                            className={`w-full rounded-xl py-3 font-medium transition-all duration-300 ${!isScrolled && isHomePage
+                              ? "bg-white text-blue-600 hover:bg-white/90"
+                              : "bg-primary text-primary-foreground hover:bg-primary/90"
+                              }`}
+                          >
+                            {label}
+                            <ChevronRight className="ml-2 size-4" />
+                          </Button>
+                        </Link>
+                      ))}
                       <Button
                         className={`w-full rounded-xl py-3 font-medium transition-all duration-300 ${!isScrolled && isHomePage
                           ? "bg-transparent text-white hover:bg-white/10"
                           : "bg-muted text-foreground hover:bg-muted/70"
                           }`}
                         onClick={async () => {
-                          await logout();
+                          await logout(isEmployee ? "employee" : undefined);
                           setMobileMenuOpen(false);
                         }}
                       >

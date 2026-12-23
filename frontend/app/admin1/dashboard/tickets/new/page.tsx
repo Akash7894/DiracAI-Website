@@ -97,7 +97,8 @@ function NewTicketContent() {
   const auth = useAuth();
 
   const queryProjectId = searchParams.get("projectId") || searchParams.get("project") || "";
-  const fromUrl = searchParams.get("from") || "";
+  const fromUrl = auth.companyRole === "hr" ? "" : (searchParams.get("from") || "");
+  const ticketsHref = `${auth.companyBase}/dashboard/tickets`;
 
   const [employees, setEmployees] = useState<Employee[]>([]);
 
@@ -516,7 +517,7 @@ function NewTicketContent() {
 
       console.log("Ticket created successfully:", created);
 
-      router.push(fromUrl || "/admin1/dashboard/tickets");
+      router.push(fromUrl || ticketsHref);
     } catch (error) {
       console.error("Error creating ticket:", error);
       alert("Network error while creating ticket.");
@@ -530,7 +531,7 @@ function NewTicketContent() {
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <Link
-          href={fromUrl || "/admin1/dashboard/tickets"}
+          href={fromUrl || ticketsHref}
           className="inline-flex"
         >
           <Button
@@ -925,7 +926,7 @@ function NewTicketContent() {
             </div>
 
             <div className="flex gap-3">
-              <Link href={fromUrl || "/admin1/dashboard/tickets"}>
+              <Link href={fromUrl || ticketsHref}>
                 <Button
                   variant="outline"
                   disabled={submitting}
